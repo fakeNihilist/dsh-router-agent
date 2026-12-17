@@ -35,6 +35,7 @@ export function probeHost(ctx) {
   const sandboxPolicy = get('sandboxPolicy');
   const approval = get('approval');
   const llm = get('llm');
+  const modelController = get('modelController');
   const webServer = get('webServer');
   const tools = get('tools');
   const systemPrompt = get('systemPrompt');
@@ -50,16 +51,15 @@ export function probeHost(ctx) {
       fork: has(ctx.sessionController, 'fork'),
       prompt: has(ctx.sessionController, 'prompt'),
       projections: has(ctx.sessionController, 'projections'),
-      modelCatalog: has(ctx.sessionController, 'modelCatalog'),
       selectModel: has(ctx.sessionController, 'selectModel'),
       rename: has(ctx.sessionController, 'rename'),
+      resolveAgent: has(ctx.sessionController, 'resolveAgent'),
     },
     sessionQuery: {
       listSessions: has(ctx.sessionQuery, 'listSessions'),
       filterSessions: has(ctx.sessionQuery, 'filterSessions'),
       readSession: has(ctx.sessionQuery, 'readSession'),
       observeSession: has(ctx.sessionQuery, 'observeSession'),
-      inspectSession: has(ctx.sessionQuery, 'inspectSession'),
     },
     sessions: {
       get: has(ctx.sessions, 'get'),
@@ -69,9 +69,15 @@ export function probeHost(ctx) {
       get: has(ctx.agents, 'get'),
       create: has(ctx.agents, 'create'),
       resume: has(ctx.agents, 'resume'),
-      resolveAgent: has(ctx.agents, 'resolveAgent'),
     },
-    projections: has(sessionProjections, 'snapshot'),
+    // DSH 0.3.0-rc.3 owns the deployment model catalog in the `models` Remote
+    // namespace; its Host service is `ctx.modelController`.
+    models: {
+      catalog: has(modelController, 'catalog'),
+    },
+    // 0.3.0-rc.3 moved the hot read to getProjections(); snapshot remains as
+    // a deprecated forwarder, so accept either as the capability signal.
+    projections: has(sessionProjections, 'getProjections') || has(sessionProjections, 'snapshot'),
     compaction: has(compaction, 'compactNow'),
     compact: has(compaction, 'compactNow') || has(commands, 'execute'),
     commands: has(commands, 'execute'),

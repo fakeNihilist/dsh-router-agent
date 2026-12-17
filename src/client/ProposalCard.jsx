@@ -217,7 +217,7 @@ export function ProposalCard({
             >
               取消
             </button>
-            {onRetarget && !retargeting ? (
+            {onRetarget && !retargeting && (route || fork) ? (
               <button
                 className="dra-btn dra-btn-ghost dra-btn-sm"
                 type="button"

@@ -1,12 +1,15 @@
 /**
  * Router Agent preset plugin.
  *
- * This module is the only child of the `router` agent preset. It registers
+ * This module is the only tool child of the `router` agent preset. It registers
  * exactly four model-facing tools and restricts inherited global tools to the
- * same four names. The Router Agent therefore cannot read files, run commands,
- * browse, spawn subagents, or send a task by itself: `ra_propose` only writes a
- * proposal that the Host executes after user confirmation (or an explicit
- * auto-mode opt-in).
+ * same four names. The preset additionally pins
+ * `@deepseek-ai/dsh-tool-registry-native` with an allow list for those four
+ * names, so tools that a provider adds to an Agent later (for example
+ * `cua_run_code`) stay hidden as well. The Router Agent therefore cannot read
+ * files, run commands, browse, spawn subagents, or send a task by itself:
+ * `ra_propose` only writes a proposal that the Host executes after user
+ * confirmation (or an explicit auto-mode opt-in).
  */
 
 export const name = 'router-tools';
@@ -58,15 +61,19 @@ export function apply(ctx) {
   // view too. Deny the inherited global names instead, refresh that deny set
   // when another plugin (MCP, a later row) registers a new global tool, and
   // keep a guard as the execution backstop for anything the schema filter
-  // cannot hide (including the reserved `run_code` name).
+  // cannot hide (including the reserved `run_code` name). The native registry
+  // allow list in `cordis.patch.yml` is the first line: it also filters
+  // per-Agent tools offered after this plugin's initial read.
   const denied = new Set();
   let applying = false;
   const restrictInherited = () => {
     if (applying) return;
     applying = true;
     try {
-      const names = (ctx.tools.schemas(undefined) ?? [])
-        .map((schema) => schema.name)
+      // DSH 0.3.0-rc.3 removed `tools.schemas()`; `getAll()` is the root view
+      // of every visible tool definition for an unscoped read.
+      const names = (ctx.tools.getAll(undefined) ?? [])
+        .map((definition) => definition.name)
         .filter(
           (toolName) =>
             toolName !== 'run_code' && !TOOL_NAMES.includes(toolName) && !denied.has(toolName),
@@ -84,7 +91,9 @@ export function apply(ctx) {
   restrictInherited();
   ctx.effect(
     () =>
-      ctx.root.on?.('tools/change', () => {
+      // Cordis 4 removed `ctx.root`; registering the listener on this scoped
+      // context still receives the plain (unfiltered) `tools/change` event.
+      ctx.on?.('tools/change', () => {
         try {
           restrictInherited();
         } catch (error) {

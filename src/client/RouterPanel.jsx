@@ -60,14 +60,21 @@ export function RouterPanel({ openSession }) {
   const fitKey = useRef('');
   const lastFit = useRef(null);
   const timerRef = useRef(0);
+  const refreshSeq = useRef(0);
   const pendingTokens = useRef(new Map());
   const pendingProject = useRef(null);
   const settledTokens = useRef(new Set());
+  const modeTouched = useRef(false);
+  const permissionsTouched = useRef(false);
 
   const refresh = useCallback(
     async (silent = false) => {
+      const seq = (refreshSeq.current += 1);
       try {
         const next = await apiState(project);
+        // A slow poll for the previous project must not overwrite the newly
+        // selected project's data or issue a second project switch.
+        if (seq !== refreshSeq.current) return null;
         setData(next);
         setError(null);
         if (next.selectedProject && next.selectedProject.project !== project) {
@@ -75,10 +82,11 @@ export function RouterPanel({ openSession }) {
         }
         return next;
       } catch (reason) {
+        if (seq !== refreshSeq.current) return null;
         if (!silent) setError(reason);
         return null;
       } finally {
-        setLoading(false);
+        if (seq === refreshSeq.current) setLoading(false);
       }
     },
     [project],
@@ -106,6 +114,8 @@ export function RouterPanel({ openSession }) {
     const key = data?.selectedProject?.project;
     if (!composer || !key || composerProject.current === key) return;
     composerProject.current = key;
+    modeTouched.current = false;
+    permissionsTouched.current = false;
     setMode(composer.mode);
     setPermissions(
       composer.permissions === 'danger-full-access' ? 'danger-full-access' : 'workspace-write',
@@ -116,7 +126,8 @@ export function RouterPanel({ openSession }) {
   // The saved composer mode is a dispatch preference for target Sessions, but
   // the Router Agent session has its own plan state. On project entry, follow
   // the RA session so the panel cannot open in 「计划模式」 while the
-  // corresponding Router session is standard (or vice versa).
+  // corresponding Router session is standard (or vice versa). A choice the
+  // user already made while this read was in flight wins.
   useEffect(() => {
     const key = data?.selectedProject?.project;
     if (!key || modeSyncProject.current === key) return undefined;
@@ -125,8 +136,14 @@ export function RouterPanel({ openSession }) {
     apiOp('raMode', { project: key })
       .then((result) => {
         if (!alive || !result) return;
-        setMode(result.plan ? 'plan' : 'standard');
-        if (result.plan) setPermissions('workspace-write');
+        // Each field is protected by its own dirty flag: changing only
+        // “自动执行” or only permissions must not keep the mode out of sync.
+        if (result.plan) {
+          if (!modeTouched.current) setMode('plan');
+          if (!permissionsTouched.current) setPermissions('workspace-write');
+        } else if (!modeTouched.current) {
+          setMode('standard');
+        }
       })
       .catch(() => {
         // Leave the saved preference; a failed read must not reset the form.
@@ -138,7 +155,11 @@ export function RouterPanel({ openSession }) {
 
   const tree = data?.tree ?? { sessions: [], edges: [], roots: [], trackedCount: 0 };
   const layoutMode = data?.settings?.layout === 'horizontal' ? 'horizontal' : 'vertical';
-  const layout = useMemo(() => buildLayout(tree.sessions, layoutMode), [tree.sessions, layoutMode]);
+  const showTurns = !!data?.settings?.showTurns;
+  const layout = useMemo(
+    () => buildLayout(tree.sessions, layoutMode, { showTurns }),
+    [tree.sessions, layoutMode, showTurns],
+  );
   const selected = useMemo(
     () => tree.sessions.find((row) => row.sessionId === selectedId) ?? null,
     [tree.sessions, selectedId],
@@ -190,7 +211,7 @@ export function RouterPanel({ openSession }) {
   // mounted). Later polls and newly added sessions do not move the viewport.
   useEffect(() => {
     if (!data?.selectedProject || layout.nodes.length === 0) return;
-    const key = `${data.selectedProject.project}|${layoutMode}`;
+    const key = `${data.selectedProject.project}|${layoutMode}|${showTurns}`;
     if (fitKey.current === key) return;
     fitKey.current = key;
     const fitted = fitSelection(layout, viewportRef.current, layoutMode, {
@@ -198,7 +219,7 @@ export function RouterPanel({ openSession }) {
     });
     lastFit.current = fitted;
     setView(fitted);
-  }, [data?.selectedProject, layoutMode, layout.nodes.length, pending]);
+  }, [data?.selectedProject, layoutMode, showTurns, layout.nodes.length, pending]);
 
   const handleViewport = useCallback(
     (next) => {
@@ -265,16 +286,8 @@ export function RouterPanel({ openSession }) {
     const task = data?.ra?.task ?? null;
     const running = !!data?.ra?.running;
     const hasPending = (data?.pending ?? []).length > 0;
-    if (!task || hasPending) {
-      setRaIssue((current) => (current ? null : current));
-      return;
-    }
-    if (running) {
-      setRaIssue((current) => (current ? null : current));
-      return;
-    }
-    if (Date.now() - Number(task.at || 0) < 8000) {
-      setRaIssue((current) => (current ? null : current));
+    if (!task || hasPending || running || Date.now() - Number(task.at || 0) < 8000) {
+      setRaIssue(null);
       return;
     }
     setRaIssue((current) =>
@@ -289,6 +302,15 @@ export function RouterPanel({ openSession }) {
     const timer = window.setInterval(() => setClock(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [raRunning]);
+
+  // User edits made while the project-entry raMode read is in flight must not
+  // be overwritten by that read.
+  const touchMode = useCallback(() => {
+    modeTouched.current = true;
+  }, []);
+  const touchPermissions = useCallback(() => {
+    permissionsTouched.current = true;
+  }, []);
 
   const run = async (work, successMessage) => {
     setBusy(true);
@@ -552,8 +574,9 @@ export function RouterPanel({ openSession }) {
   };
 
   const latest = () => {
-    if (!layout.nodes.length) return;
-    const node = [...layout.nodes].sort((a, b) => Number(b.lastActiveAt || 0) - Number(a.lastActiveAt || 0))[0];
+    const sessionNodes = layout.nodes.filter((node) => (node.kind ?? 'session') === 'session');
+    if (!sessionNodes.length) return;
+    const node = [...sessionNodes].sort((a, b) => Number(b.lastActiveAt || 0) - Number(a.lastActiveAt || 0))[0];
     lastFit.current = null;
     setView(centerOn(node, viewportRef.current, Math.max(0.75, view.z), layout.nodeW, layout.nodeH));
   };
@@ -562,10 +585,31 @@ export function RouterPanel({ openSession }) {
     if (event.key !== 'Enter') return;
     const query = search.trim().toLowerCase();
     if (!query) return;
-    const hit = tree.sessions.find((row) => String(row.title).toLowerCase().includes(query));
+    let hit = tree.sessions.find((row) => String(row.title).toLowerCase().includes(query));
+    let matchedTurn = null;
+    if (!hit) {
+      for (const row of tree.sessions) {
+        const boundary = (row.boundaries ?? []).find((item) =>
+          String(item.label ?? '').toLowerCase().includes(query),
+        );
+        if (boundary) {
+          hit = row;
+          matchedTurn = boundary;
+          break;
+        }
+      }
+    }
     if (!hit) return;
     setSelectedId(hit.sessionId);
-    const node = layout.nodes.find((row) => row.sessionId === hit.sessionId);
+    // A title hit centers the Session; a turn-label hit centers that Tn.
+    const node = matchedTurn
+      ? layout.nodes.find(
+          (row) =>
+            row.kind === 'turn' &&
+            row.sessionId === hit.sessionId &&
+            Number(row.turn) === Number(matchedTurn.turn),
+        )
+      : layout.nodes.find((row) => (row.kind ?? 'session') === 'session' && row.sessionId === hit.sessionId);
     if (node) setView(centerOn(node, viewportRef.current, Math.max(0.8, view.z), layout.nodeW, layout.nodeH));
   };
 
@@ -748,9 +792,15 @@ export function RouterPanel({ openSession }) {
             task={task}
             setTask={setTask}
             mode={mode}
-            setMode={setMode}
+            setMode={(next) => {
+              touchMode();
+              setMode(next);
+            }}
             permissions={permissions}
-            setPermissions={setPermissions}
+            setPermissions={(next) => {
+              touchPermissions();
+              setPermissions(next);
+            }}
             auto={auto}
             setAuto={setAuto}
             busy={busy}

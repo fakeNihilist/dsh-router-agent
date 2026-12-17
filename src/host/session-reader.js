@@ -91,7 +91,9 @@ export function analyzeEvents(events) {
           turn,
           atSeq: event.seq,
           messageId: state.user?.messageId ?? null,
-          label: truncate(state.user?.text ?? `第 ${turn} 轮`, 26),
+          // A user message may carry no text (for example an image-only
+          // prompt); keep a readable label instead of an empty turn node.
+          label: truncate(state.user?.text ?? '', 26) || `第 ${turn} 轮`,
           time: event.time,
         });
         open.delete(turn);
@@ -242,29 +244,35 @@ export class SessionReader {
     }
   }
 
+  /**
+   * Context occupancy as DSH itself renders it: the client `ContextMeter`
+   * reads `contextOccupancy(contextPressure)` — `projectedTokens ??
+   * pressureTokens` over `contextWindow`, rounded and capped at 100%.
+   *
+   * Only that projection is authoritative. When it is absent (or partial),
+   * the result is unknown: a number folded from `assistant/message.usage`
+   * would omit later surface growth/compaction and disagree with the DSH
+   * meter, which renders nothing in that state.
+   */
   async context(sessionId, record, projection) {
-    const values = projection?.values ?? {};
-    const pressure = values.contextPressure;
-    const window = Number(pressure?.contextWindow) || null;
-    const used =
-      Number(pressure?.projectedTokens) ||
-      Number(pressure?.pressureTokens) ||
-      Number(record?.analysis?.pressure) ||
-      null;
-    const limit = window || Number(record?.analysis?.contextWindow) || null;
-    if (used !== null && limit) {
+    const pressure = projection?.values?.contextPressure;
+    const used = pressure?.projectedTokens ?? pressure?.pressureTokens;
+    const window = pressure?.contextWindow;
+    if (
+      typeof used === 'number' &&
+      Number.isFinite(used) &&
+      typeof window === 'number' &&
+      Number.isFinite(window) &&
+      window > 0
+    ) {
       return {
         usedTokens: used,
-        limitTokens: limit,
-        percent: Math.max(0, Math.min(999, Math.round((used / limit) * 100))),
-        source: pressure ? 'projection' : 'fold',
+        limitTokens: window,
+        percent: Math.min(100, Math.round((used / window) * 100)),
+        source: 'projection',
       };
     }
-    if (used !== null) {
-      // A known usage with an unknown window is still useful information.
-      return { usedTokens: used, limitTokens: null, percent: null, source: 'unknown' };
-    }
-    return { usedTokens: null, limitTokens: limit, percent: null, source: 'unknown' };
+    return { usedTokens: null, limitTokens: null, percent: null, source: 'unknown' };
   }
 
   async derive(sessionId, summary, record) {

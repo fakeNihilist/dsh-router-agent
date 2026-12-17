@@ -1,9 +1,15 @@
 # Changelog
 
-## 未发布
+## 0.2.0 — 2026-12-17
 
-界面、路由兜底与索引确认。
+DSH 0.3.0-rc.3 适配、“画布展示会话轮次”审查修复、上下文占用对齐与设置左右布局，以及此前的界面/路由兜底/索引确认功能。
 
+- **DSH 0.3.0-rc.3 适配**：`engines.dsh` 改为 `>=0.3.0-rc.3 <0.4.0-0`，`engines.node` 对齐 DSH 的 `^24.22.3 || >=26.13.1`，版本升到 `0.2.0`；Router preset 的 native executor 从已移除的 `@deepseek-ai/dsh-tool-executor-native` 改为 `@deepseek-ai/dsh-tool-registry-native`，并用 `allow` 白名单固定四个 `ra_*` 工具（同时挡住 0.3.0 默认开启的 Computer Use `cua_run_code` 等按 Agent 注入的工具）；`tools.schemas()` → `tools.getAll()`、`ctx.root.on('tools/change')` → `ctx.on('tools/change')`、`debugAgent` 改用 `tools.getAll(agent)`；模型目录从已移除的 `sessionController.modelCatalog()` 迁到可选的 `ctx.modelController.catalog()`（`state().models` 与 `BriefPipeline.model()` 均可用）；probe 去掉 `sessionController.modelCatalog` / `sessionQuery.inspectSession` / `agents.resolveAgent`，新增 `models.catalog` 与 `sessionController.resolveAgent`，`projections` 探测 `getProjections`；测试假宿主同步 `modelController`。
+- **轮次展示审查修复**：轮次节点改为有界网格带（纵向在会话下方、横向在右侧；最多 8 列 / 12 行，100 轮也能在 900×700 内完整适配），fork 子节点排在轮次带之后；`fitSelection` 在开启轮次时最低缩放到 28%，并按可用宽度自动减少纳入首屏的根子树；状态轮询重建 layout 不再清掉轮次高亮；Escape 不再把未激活的轮次反向点亮；`time` 为 0/缺失时 `timeLabel` 为空、空 label 回退 `第 N 轮`；非正整数/重复 turn 被处理并排序，轮次 ID 与 Session ID 隔离；轮次边的 dim 不再被 CSS 覆盖；搜索可匹配轮次提问，Enter 定位到对应轮次；配套补了 100 轮、横向/纵向网格、去重与冲突 ID、搜索、轮询高亮、Escape、关闭后重新适配的测试。
+- **上下文占用对齐 DSH**：节点与详情的 `context` 改为与 DSH `ContextMeter` 的 `contextOccupancy` 完全同口径：只读 `contextPressure`，`projectedTokens ?? pressureTokens` 除以 `contextWindow` 后四舍五入并封顶 100%；投影缺失或不完整时显示未知（`usedTokens` / `limitTokens` / `percent` 均为 `null`），不再回落日志里的 `analysis.pressure`（缺少表面增量与压缩变化，会与 DSH 相差 1% 或更多）。新增 `SessionReader` 口径单测与 Host `state()` 的投影/封顶/缺投影不猜值测试。
+- **设置界面左右布局与精简文案**：设置弹窗加宽至 620px，7 个设置项改为左侧“名称 + 一行说明”、右侧控件；文案压缩为排列方式（纵向 / 横向）、Router 模型、索引模型、新会话模型、自动执行追问（保留追问 / 采用首个建议 / 交给 RA 判断）、跟踪范围（3–90 天）、展示会话轮次；错误提示改为“模型目录不可用，暂时无法切换模型。”；窄面板（<680px）自动退回上下排列。UI 测试断言弹窗宽度、左右位置、短说明与旧长文案消失。
+- **画布展示会话轮次**：设置新增“画布展示会话轮次”（`settings.showTurns`，默认 `false`，按项目持久化）；开启后每个会话节点下方（横向排列时右侧）展示其已完成轮次为只读小节点（`Tn` + 用户提问截断 + 该轮时间 `timeLabel`），按轮次升序排列，点击仅高亮该轮、不改变选中会话/不触发打开或分叉；`layout.js` 支持轮次异构尺寸节点、`edgePath`/`boundsOf`/`centerOn` 按节点自身宽高计算、`fitSelection` 仅以会话为根并防环；`publicRow().boundaries` 增加 `timeLabel` 与空值回退。
+- **审查修复**：`BriefPipeline` 按会话串行化构建并合并防抖队列（轮询不再并发重复摘要）；`ask` 仅在 composer 值变化时写 `settings`；`raMode` 对齐不再覆盖用户手动选择；`ProposalCard` 仅对 `route`/`fork` 显示“换目标”；`refresh` 丢弃过期项目的慢响应；`repairWorkspaceMembers` 在 Workspace 未就绪时不提前标记；移除未用 `low`、`markSummary`、`listBriefs`、`deleteBrief`；文档按代码同步（回填口径、测试计数、API 示例）。`npm test` 90 项。
 - **手动派发**：选中画布节点后，输入区顶部显示会话名和“指定 / 分叉 / 新会话”；分叉可选轮次。用户在手动模式已明确目标和动作，因此直接执行并只记录审计，不再生成待确认提议；`auto` 仍强制关闭。Host 的 `manual` 操作保留 `manual:true` 记录与 `resultSessionId` 失败恢复。
 - **全部会话两列**：弹窗改为两列网格，宽度上限 760px；窄面板（<620px）自动退回单列，滚动与底部固定不变。
 - **操作权限联动**：进入 Router 时读取 RA 会话的 `plan` 投影并对齐模式下拉（新增只读 `raMode`），不再因保存过“计划模式”而显示与 Router 会话不一致的状态；计划模式仍作为目标会话的派发设置。
@@ -19,7 +25,7 @@
 - **节点上下文**：压缩按钮从节点移除，改为环形进度 + 百分比；压缩只保留在详情。
 - **历史**：移除“与 RA 的对话”tab 和手动刷新，改为“打开 RA 会话”入口 + 派发记录；Host 不再轮询 RA 消息文本。
 - **清理**：删除 `state.lastSeen` 及其写入/prune 逻辑；项目下拉计数改为“16 会话 · 13 跟踪”。
-- **测试**：88 项单元/Host（新增索引确认/跳过、自动追问三策略、手动派发直发、换目标、重新判断、取消任务、设置持久化、全部会话勾选、工作区归属与一次性迁移、RA 模式读取）；UI 验收更新手动派发条、环形进度、索引确认卡、两列全部会话弹窗、模式联动、历史入口与设置新字段，并修复失败后残留 DSH Web 进程。
+- **测试**：`npm test` 104 项单元/Host（上下文投影口径/封顶/未知态、索引确认/跳过、自动追问三策略、手动派发直发、换目标、重新判断、取消任务、设置持久化、全部会话勾选、工作区归属与一次性迁移、RA 模式读取、轮次网格/搜索定位/去重与冲突 ID、空 label/time、模型目录迁移与工具边界）；UI 验收更新手动派发条、环形进度、索引确认卡、两列全部会话弹窗、模式联动、历史入口、设置左右布局/精简文案，并新增轮次展示、轮询高亮、Escape、轮次搜索、关闭后重新适配断言，以及 0.3.0 的工具白名单/模型目录验证；并修复失败后残留 DSH Web 进程。
 
 界面与设置修正。
 

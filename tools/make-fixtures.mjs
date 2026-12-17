@@ -4,7 +4,7 @@
  *
  *   node tools/make-fixtures.mjs [sessionsRoot]
  *
- * The log layout mirrors what 0.2.2 writes: one zstd frame holding the session
+ * The log layout mirrors what 0.3.0-rc.3 writes (unchanged since 0.2.2): one zstd frame holding the session
  * header, then one frame holding the event batch. Event payloads use the public
  * V4 shapes (turn/start, user/message, assistant/message, turn/end,
  * session/title, request/context).

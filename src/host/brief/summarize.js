@@ -127,10 +127,12 @@ export class BriefPipeline {
     this.reader = reader;
     this.ctx = reader.ctx;
     this.config = config;
-    this.queue = [];
-    this.active = 0;
     this.timer = null;
-    this.running = null;
+    this.pending = null;
+    // Per-session build chain: a newer refresh waits for the in-flight build
+    // instead of building the same session concurrently (a poll can observe
+    // the same dirty row while the debounced build is still running).
+    this.chains = new Map();
     this.lifetime = new AbortController();
   }
 
@@ -151,7 +153,9 @@ export class BriefPipeline {
     const selection = state.settings?.indexModel;
     if (selection?.provider && selection?.model) return selection;
     try {
-      const catalog = await this.ctx.sessionController.modelCatalog();
+      // DSH 0.3.0-rc.3 exposes the deployment model catalog through the
+      // optional `modelController` Host service (the `models` Remote owner).
+      const catalog = await this.ctx.get?.('modelController')?.catalog?.();
       if (catalog?.default?.provider && catalog?.default?.model) return catalog.default;
       const group = catalog?.groups?.find((item) => item.models?.length);
       if (group) return { provider: group.id, model: group.models[0].id };
@@ -161,13 +165,35 @@ export class BriefPipeline {
     return null;
   }
 
+  /**
+   * Serialize builds per Session. A poll can call `schedule` again while the
+   * previous debounced build is still calling the model; queueing behind the
+   * same chain lets the later run observe the saved brief and skip, and keeps
+   * a Session's brief writes ordered.
+   */
+  buildSerial(sessionId, task) {
+    const previous = this.chains.get(sessionId) ?? Promise.resolve();
+    const next = previous.catch(() => {}).then(task);
+    const settled = next.catch(() => {});
+    this.chains.set(sessionId, settled);
+    settled.then(() => {
+      if (this.chains.get(sessionId) === settled) this.chains.delete(sessionId);
+    });
+    return next;
+  }
+
   /** Build or refresh one brief from a session record. */
-  async build(row, { useLlm = this.config.summaryUseLlm !== false } = {}) {
+  async build(row, options = {}) {
+    return this.buildSerial(row.sessionId, () => this.buildNow(row, options));
+  }
+
+  async buildNow(row, { useLlm = this.config.summaryUseLlm !== false } = {}) {
     if (Number(this.config.summaryDelayMs) > 0) {
       await new Promise((resolve) => setTimeout(resolve, Number(this.config.summaryDelayMs)));
     }
-    const state = await this.store.read();
     const previous = await this.store.getBrief(row.sessionId);
+    if (previous && previous.summarizedThroughSeq >= row.analysis.lastSeq) return previous;
+    const state = await this.store.read();
     const native = row.analysis.title;
     const sidecar = state.titles[row.sessionId];
     const title = sidecar?.title ?? previous?.manual?.title ?? previous?.title ?? native ?? fallbackTitle(row);
@@ -362,16 +388,31 @@ export class BriefPipeline {
     return { done, failed };
   }
 
-  /** Debounced refresh after a turn ends; safe to call repeatedly. */
+  /**
+   * Debounced refresh after a turn ends; safe to call repeatedly.
+   *
+   * Rows are merged by Session id instead of replacing the pending set: a
+   * second poll while the first timer is still pending must not drop the
+   * earlier dirty sessions.
+   */
   schedule(rows) {
-    clearTimeout(this.timer);
+    if (!this.pending) this.pending = new Map();
+    for (const row of rows ?? []) {
+      if (row?.sessionId) this.pending.set(row.sessionId, row);
+    }
+    if (this.timer) return;
     this.timer = setTimeout(() => {
-      this.indexRows(rows).catch(() => {});
+      this.timer = null;
+      const batch = [...this.pending.values()];
+      this.pending.clear();
+      this.indexRows(batch).catch(() => {});
     }, Math.max(200, Number(this.config.summaryDebounceMs) || 1200));
   }
 
   dispose() {
     clearTimeout(this.timer);
+    this.timer = null;
+    if (this.pending) this.pending.clear();
     this.lifetime.abort(new Error('brief pipeline disposed'));
   }
 }

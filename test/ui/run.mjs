@@ -784,6 +784,35 @@ async function main() {
         `RA model should fall back to a catalog model, got "${settingsModels.raLabel}"`,
       );
     }
+    const settingsLayout = await evaluate(`(() => {
+      const modal = document.querySelector('.dra-modal');
+      const rows = [...document.querySelectorAll('.dra-modal-settings .dra-setting-row')];
+      const first = rows[0];
+      const copy = first?.querySelector('.dra-setting-copy')?.getBoundingClientRect();
+      const control = first?.querySelector('.dra-setting-control')?.getBoundingClientRect();
+      return {
+        rows: rows.length,
+        width: modal?.getBoundingClientRect().width ?? 0,
+        sideBySide: Boolean(copy && control && control.left >= copy.right),
+        descriptions: [...document.querySelectorAll('.dra-modal-settings .dra-setting-desc')].map((item) => item.textContent?.trim() ?? ''),
+        layoutLabel: document.querySelector('#dra-layout')?.querySelector('.dra-select-value')?.textContent ?? '',
+        text: modal?.innerText ?? '',
+      };
+    })()`);
+    assert.equal(settingsLayout.rows, 7, 'settings has seven rows');
+    assert.ok(settingsLayout.width >= 600, `settings dialog should use the widened two-column layout, got ${settingsLayout.width}`);
+    assert.equal(settingsLayout.sideBySide, true, 'setting label/description sits left of its control');
+    assert.equal(settingsLayout.descriptions.length, 7, 'every setting carries a short hint');
+    assert.ok(
+      settingsLayout.descriptions.every((text) => text.length > 0 && text.length <= 24),
+      'setting hints are concise',
+    );
+    assert.equal(settingsLayout.layoutLabel, '纵向', 'layout option copy is compact');
+    assert.doesNotMatch(
+      settingsLayout.text,
+      /只用于 Router 的对话与路由判断|用于首次建立索引和后台摘要刷新|只在输入区开启/,
+      'old verbose settings copy is gone',
+    );
     await screenshot('03-settings');
     await evaluate("document.querySelector('#dra-layout')?.click()");
     await waitFor(evaluate, "!!document.querySelector('.dra-select-pop')", 4000);
@@ -819,6 +848,132 @@ async function main() {
     })()`);
     assert.ok(horizontal.child.left > horizontal.parent.right, 'horizontal fork must grow right');
     await screenshot('04-horizontal');
+
+    // Show-turns toggle (default off): enabling it adds read-only turn nodes in
+    // a wrapped band under/right of each session; a highlight survives polling;
+    // clicking a turn changes neither the selected session nor the open detail.
+    assert.equal(await evaluate("document.querySelectorAll('.dra-turn').length"), 0, 'turns are hidden by default');
+    await evaluate("document.querySelector('button[title=\\\"Router 设置\\\"]')?.click()");
+    await waitFor(evaluate, "!!document.querySelector('.dra-modal')", 4000);
+    await evaluate("document.querySelector('#dra-show-turns')?.click()");
+    await sleep(120);
+    await evaluate(`(() => { const button = [...document.querySelectorAll('.dra-modal button')].find((item) => item.textContent.trim() === '保存'); button.click(); })()`);
+    await waitFor(evaluate, "!document.querySelector('.dra-modal')", 5000);
+    await waitFor(evaluate, "document.querySelectorAll('.dra-turn').length > 0", 8000);
+    await sleep(400);
+    const turnsOn = await evaluate(`(() => {
+      const nodes = [...document.querySelectorAll('.dra-turn')];
+      const first = nodes[0];
+      const sessionId = first?.dataset.sessionId ?? '';
+      const session = [...document.querySelectorAll('.dra-node')].find((node) => node.dataset.sessionId === sessionId);
+      return {
+        count: nodes.length,
+        sessionId,
+        badge: first?.querySelector('.dra-turn-badge')?.textContent ?? '',
+        label: first?.querySelector('.dra-turn-label')?.textContent ?? '',
+        time: first?.querySelector('.dra-turn-time')?.textContent ?? '',
+        aria: first?.getAttribute('aria-label') ?? '',
+        sessionRight: Boolean(session && session.getBoundingClientRect().right <= first.getBoundingClientRect().left),
+        world: document.querySelector('.dra-world')?.style.transform ?? '',
+      };
+    })()`);
+    assert.ok(turnsOn.count > 0, 'enabling showTurns renders turn nodes');
+    assert.match(turnsOn.badge, /^T\d+$/);
+    assert.ok(turnsOn.label.length > 0, 'turn node shows the prompt label');
+    assert.ok(turnsOn.time.length > 0, 'turn node shows the turn time label');
+    assert.ok(turnsOn.aria.includes(turnsOn.time), 'turn aria-label includes the time label');
+    // The settings step above switched the layout to horizontal, so the wrapped
+    // turn band sits to the right of its Session.
+    assert.equal(turnsOn.sessionRight, true, 'horizontal turn band sits right of its session');
+
+    // Select the owning Session first; clicking a turn must leave it selected
+    // and keep its detail open. Then wait across the 2.2s poll: the highlight
+    // must survive a layout rebuild caused by refreshed state.
+    await evaluate(`(() => {
+      const node = [...document.querySelectorAll('.dra-node')].find((item) => item.dataset.sessionId === ${JSON.stringify(turnsOn.sessionId)});
+      node?.click();
+    })()`);
+    await waitFor(evaluate, "!!document.querySelector('.dra-detail')", 4000);
+    const detailBefore = await evaluate("document.querySelector('.dra-detail-title')?.textContent ?? ''");
+    await evaluate("document.querySelectorAll('.dra-turn')[0]?.click()");
+    await sleep(3200);
+    const activeAfterPoll = await evaluate(`(() => ({
+      active: document.querySelectorAll('.dra-turn[data-active="true"]').length,
+      activeId: document.querySelector('.dra-turn[data-active="true"]')?.dataset.sessionId ?? '',
+      selected: document.querySelectorAll('.dra-node[data-selected="true"]').length,
+      selectedId: document.querySelector('.dra-node[data-selected="true"]')?.dataset.sessionId ?? '',
+      selectedCount: document.querySelectorAll('.dra-node[data-selected="true"]').length,
+      detailOpen: Boolean(document.querySelector('.dra-detail')),
+      detailTitle: document.querySelector('.dra-detail-title')?.textContent ?? '',
+    }))()`);
+    assert.equal(activeAfterPoll.active, 1, 'turn highlight survives a state poll');
+    assert.equal(activeAfterPoll.activeId, turnsOn.sessionId);
+    assert.equal(activeAfterPoll.selected, 1, 'clicking a turn keeps the existing selection');
+    assert.equal(activeAfterPoll.selectedId, turnsOn.sessionId, 'clicking a turn must not change the selected session');
+    assert.equal(activeAfterPoll.detailOpen, true);
+    assert.equal(activeAfterPoll.detailTitle, detailBefore, 'clicking a turn must not change the open detail');
+
+    // Escape clears the highlight; Escape on a focused but inactive turn must
+    // not activate it.
+    await evaluate("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))");
+    await sleep(120);
+    assert.equal(await evaluate("document.querySelectorAll('.dra-turn[data-active=\"true\"]').length"), 0, 'Escape clears the turn highlight');
+    const escapeInactive = await evaluate(`(() => {
+      const node = document.querySelector('.dra-turn[data-active="false"]');
+      node?.focus();
+      node?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      return document.querySelectorAll('.dra-turn[data-active="true"]').length;
+    })()`);
+    assert.equal(escapeInactive, 0, 'Escape on an inactive turn must not activate it');
+
+    // Highlight again for the screenshot, then close the detail and verify the
+    // turn-only search path: only the matched turn stays bright and Enter
+    // centers that turn and selects its Session.
+    await evaluate("document.querySelectorAll('.dra-turn')[0]?.click()");
+    await sleep(120);
+    await evaluate("document.querySelector('.dra-detail button[title=\"关闭详情\"]')?.click()");
+    await sleep(250);
+    assert.equal(await evaluate("document.querySelectorAll('.dra-turn[data-active=\"true\"]').length"), 1, 'closing the detail keeps the turn highlight');
+    await screenshot('16-turns');
+    await evaluate(`(() => {
+      const input = document.querySelector('.dra-search input');
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      setter.call(input, '再补一个刷新后的校验用例');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await sleep(300);
+    const onlyTurnMatch = await evaluate(`(() => ({
+      brightTurns: [...document.querySelectorAll('.dra-turn')].filter((node) => node.dataset.dim !== 'true').length,
+      dimmedSessions: document.querySelectorAll('.dra-node[data-dim="true"]').length,
+    }))()`);
+    assert.ok(onlyTurnMatch.brightTurns >= 1, 'a turn-label search keeps matching turns bright');
+    assert.ok(onlyTurnMatch.dimmedSessions > 0, 'a turn-label search dims non-matching sessions');
+    await evaluate(`(() => {
+      const input = document.querySelector('.dra-search input');
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    })()`);
+    await sleep(300);
+    assert.match(await evaluate("document.querySelector('.dra-detail-title')?.textContent ?? ''"), /验证码刷新/, 'Enter centers and selects the Session owning the matched turn');
+    await evaluate(`(() => {
+      const input = document.querySelector('.dra-search input');
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      setter.call(input, '');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await evaluate("document.querySelector('.dra-detail button[title=\"关闭详情\"]')?.click()");
+    await sleep(250);
+
+    const transformBeforeOff = await evaluate("document.querySelector('.dra-world')?.style.transform ?? ''");
+    await evaluate("document.querySelector('button[title=\\\"Router 设置\\\"]')?.click()");
+    await waitFor(evaluate, "!!document.querySelector('.dra-modal')", 4000);
+    await evaluate("document.querySelector('#dra-show-turns')?.click()");
+    await sleep(120);
+    await evaluate(`(() => { const button = [...document.querySelectorAll('.dra-modal button')].find((item) => item.textContent.trim() === '保存'); button.click(); })()`);
+    await waitFor(evaluate, "!document.querySelector('.dra-modal')", 5000);
+    await waitFor(evaluate, "document.querySelectorAll('.dra-turn').length === 0", 8000);
+    await sleep(300);
+    const transformAfterOff = await evaluate("document.querySelector('.dra-world')?.style.transform ?? ''");
+    assert.notEqual(transformAfterOff, transformBeforeOff, 'disabling showTurns re-fits the canvas');
 
     // The all-sessions dialog lists every fixture with its tracking state:
     // checked means indexed, unchecked means excluded from the index.

@@ -1,8 +1,9 @@
 # dsh-router-agent 可执行实现计划
 
 > 配套 `DESIGN.md`。`DESIGN.md` 定义产品形态；本文件是可交给实现者 / DSH 创造模式执行的工程规格。
-> 目标版本：DSH Desktop `0.2.2-rc.x`（已安装 `0.2.2-rc.5`，session format V4），并尽量兼容 `0.2.1` / `0.1.5` 的已读 API。
-> **M0 必须先做能力探测。** 本计划中所有未在 0.2.2 上实测的接口都有 probe 与降级方案，禁止静默假装成功。
+> 目标版本：DSH Desktop `0.3.0-rc.3`（session format V4）；本文件最初按 `0.2.2-rc.x` 写成，历史实测记录保留在下面。
+> **2026-12-17 升级记录**：已按 `0.3.0-rc.3` 安装副本的升级指南完成迁移（`engines.dsh` `>=0.3.0-rc.3 <0.4.0-0`、`engines.node` `^24.22.3 || >=26.13.1`；Router preset 改挂 `@deepseek-ai/dsh-tool-registry-native` 并用 `config.allow` 固定四个 `ra_*`；`tools.schemas()` → `tools.getAll()`、`ctx.root` → `ctx.on`；模型目录 `sessionController.modelCatalog()` → `ctx.get('modelController').catalog()`；`debugAgent` 用 `tools.getAll(agent)`；probe 与测试假宿主同步）。凡与下面 0.2.2 历史记录冲突处，以 `README.md`、`docs/API.md`、`CHANGELOG.md` 为准。
+> **M0 必须先做能力探测。** 计划中所有未在目标版本上实测的接口都有 probe 与降级方案，禁止静默假装成功。
 
 ---
 
@@ -70,7 +71,7 @@
 - **不改写会话历史**；brief/tracking/settings 全在 sidecar。
 - **不覆盖有意义的原生标题**；自动命名只补空白/无意义标题，用户改名才调原生 rename。
 - **不做交接包**；新建首条消息是任务原文。
-- **界面不展示概览/一句话/血缘/T9/分支数**；树形连线是唯一的父子表达。
+- **界面不展示概览/一句话/血缘/T9/分支数**；树形连线是唯一的父子表达。（例外：设置 `showTurns` 默认关闭；用户主动开启后，会话节点下方展示只读轮次节点 `Tn` + 提问截断 + 时间。）
 - **停止父会话 ≠ 停整棵子树**；子会话移到顶层继续跟踪。
 - **默认只跟踪最近 7 天**；更早会话未跟踪、可恢复。
 - **压缩/停止跟踪/恢复**都是用户直接动作，不经过 RA；压缩/停止有确认。
@@ -100,7 +101,7 @@
 | 注册 `main` 面板带 `options.id` | `main` 是 **keyed** 槽；`sidebar.panellist` 是 list 槽 | `main`: `{ name:'main', key: PANEL_ID }`；`sidebar.panellist`: `{ name:'sidebar.panellist', id: PANEL_ID, order, label }` |
 | HTTP `/router/...` | 插件浏览器 API 应走认证的 `/api` exact Fetch 路由 | 全部改为 `/api/router/...`，用 `ctx.connection.fetch.register({ path, methods, requestBody:'buffered', fetch })` |
 | 分叉传 `messageId` | `sessionController.fork({ sessionId, atSeq })`；`atSeq` 是事件 seq，不是消息 id | brief 的边界存 `turn + atSeq + messageId`；派发用 `atSeq`；UI 显示 Tn |
-| 上下文占用来自事件 | 没有 `context/usage` 事件；读 `sessionProjections` / `sessionController.projections`；持久兜底是 `assistant/message.usage` + `request/context.contextWindow` | 写 `ContextUsage` helper，按 projection → fold 顺序降级 |
+| 上下文占用来自事件 | 没有 `context/usage` 事件；DSH 客户端 `ContextMeter` 只读 `contextPressure`（`projectedTokens ?? pressureTokens` / `contextWindow`，四舍五入并封顶 100%） | `SessionReader.context` 与 `contextOccupancy` 同口径；只读 `sessionController.projections()`，缺失/不完整时为 `unknown`，不再用日志 usage 或 `request/context` 兜底 |
 | 压缩调用一个 `compact()` | 没有 `session.compact` Remote；Host `ctx.compaction.compactNow` / `/compact` 命令 | 用 `ctx.commands.execute(sessionId,'/compact',[])` 为主；`ctx.compaction` 为降级；需 live idle agent |
 | 模式/权限按 prompt 传 | `sessionController.prompt` 只有 `{requestId, sessionId, mode:'queue'|'steer', content, clientTimeZone?}` | 计划/权限是 **会话级**；派发时显式改变目标会话并告知，或只对新会话生效 |
 | 新会话指定模型 | `session.create` 没有 `model`；模型是会话级 `selectModel` / agent create `agentOptions` | 用 `ctx.agents.create({ agentOptions })` 或 create 后 `selectModel`；避免改部署默认 |
@@ -113,13 +114,13 @@
 
 - **Session list（Host）**：`ctx.sessionController.list({})` 返回 `SessionSummary[]`（`sessionId/updatedAt/running/cwd/parentSessionId/origin/blank/agentAvailable/formatStatus/projections`）；没有 cwd 过滤，需按 `cwd` 过滤。兜底：`ctx.sessionQuery.listSessions()` / `filterSessions([{kind:'cwd',values:[cwd]}])`。
 - **Session record（Host）**：`ctx.sessionQuery.readSession(id)` → `{session, inheritedEventCount, events}`；live 用 `ctx.sessions.get(id)` + `snapshotEvents()`。照抄 tree-view 的 `readSessionRecord` 归一化模式。
-- **Fork（0.2.2）**：`ctx.sessionController.fork({ sessionId, atSeq, allowMigration:true })`；`atSeq` 是 inclusive event seq；省略取最后一个完成轮次；open turn 会补 synthetic closers。0.1.5 的 `atSeq` 是 anchor，落到第一个 `>= atSeq` 的 `turn/end`；因此边界要存 `turn/end` 的 seq。
+- **Fork（0.2.2 起，0.3.0-rc.3 仍适用）**：`ctx.sessionController.fork({ sessionId, atSeq, allowMigration:true })`；`atSeq` 是 inclusive event seq；省略取最后一个完成轮次；open turn 会补 synthetic closers。0.1.5 的 `atSeq` 是 anchor，落到第一个 `>= atSeq` 的 `turn/end`；因此边界要存 `turn/end` 的 seq。
 - **Compaction**：Host `ctx.compaction.compactNow(agent, signal, sourceCommandId?)` 或 `/compact`；需要 idle agent；错误码 `busy/cancelled/changed/summary/commit/persistence`；没有 Remote compact。
-- **Context**：`ctx.sessionProjections.snapshot(session,['contextPressure','tokenUsage'])`，或 `ctx.sessionController.projections({sessionId})`；`pressureTokens/contextWindow` → percent；兜底 fold `assistant/message.data.usage.inputTokens` + `request/context.data.contextWindow`。
+- **Context**：`ctx.sessionController.projections({sessionId})` 的 `values.contextPressure`；`projectedTokens ?? pressureTokens` 与 `contextWindow` → `min(100, round(used / window * 100))`，与 DSH `ContextMeter` 的 `contextOccupancy` 完全一致；缺投影时 unknown，不用日志 usage 兜底。
 - **Plan mode**：`ctx.planMode.get(agent)` / `.set(agent, active)`；`plan` projection；`plan/mode` 事件；`/plan` 命令。
 - **Permissions**：`ctx.permissionPresets.catalog()` / `.current(session)` / `.set(session,name)`；默认 `workspace-write` / `danger-full-access`；只读可用 `ctx.sandboxPolicy.setSandboxMode(session,'read-only')` + `ctx.approval.setPolicy(agent,'ask')`（若 catalog 没有 read-only preset）。
-- **Model catalog**：`ctx.sessionController.modelCatalog()` → `{default, groups, failures}`；`selectModel({sessionId, provider, model, reasoningEffort?})`；`session.create` 不接受 model。
-- **Preset**：`@deepseek-ai/dsh-agent-preset` Loader 行 `{id, name?, description?, order?, plugins:[...]}`；`plugins` 是唯一组合；`ctx.tools.restrict({allow,deny})` 过滤继承工具（不影响本 scope 自己的注册）。
+- **Model catalog（0.3.0-rc.3）**：`ctx.get('modelController').catalog()` → `{default, routableProviders, groups, failures}`（`models` Remote 的 Host 服务，可选）；`sessionController.selectModel({sessionId, provider, model, reasoningEffort?})`；`session.create` 不接受 model。旧 `sessionController.modelCatalog()` 已移除。
+- **Preset**：`@deepseek-ai/dsh-agent-preset` Loader 行 `{id, name?, description?, order?, plugins:[...]}`；`plugins` 是唯一组合；0.3.0-rc.3 的 Router preset 在 `@deepseek-ai/dsh-tool-registry-native` 上配置 `allow` 白名单固定四个 `ra_*` 工具，`ctx.tools.restrict({allow,deny})` 仍可用于预设作用域过滤继承工具（不影响本 scope 自己的注册），另有 `ctx.tools.guard` 兜底。
 - **LLM**：`ctx.llm.stream({ provider, model, messages, system?, temperature?, maxTokens?, signal? })` → `AsyncIterable<StreamChunk>`；文本 delta `type:'text-delta'`；`finish/usage`。用于摘要。
 - **Client panel**：`ctx.slots.register({ name:'main', key: PANEL_ID }, Panel)` + `{name:'sidebar.panellist', id:PANEL_ID}`；客户端 `ctx.sessions.list` 提供 running/current snapshot；`ctx.sessions.open(id)` 或 `uiWorkspace.openSession(id)` 打开会话。
 - **HTTP**：`ctx.connection.fetch.register({ path:'/api/router/...', methods, requestBody:'buffered', fetch })`；客户端 fetch 用文档相对 `api/router/...`。
@@ -1429,23 +1430,18 @@ async function applyDispatchSettings(cwd, handle, session, sendMode, sendPermiss
 
 ```js
 async function readContext(ctx, sessionId) {
-  const live = ctx.sessions.get(sessionId);
-  if (live && ctx.get('sessionProjections')?.snapshot) {
-    const v = ctx.get('sessionProjections').snapshot(live, ['contextPressure', 'tokenUsage']);
-    const p = v?.contextPressure;
-    if (p?.contextWindow) return toContext(p.pressureTokens ?? p.projectedTokens, p.contextWindow, 'projection');
+  const v = await ctx.sessionController.projections({ sessionId });
+  const p = v?.values?.contextPressure;
+  const used = p?.projectedTokens ?? p?.pressureTokens;
+  if (typeof used === 'number' && typeof p?.contextWindow === 'number' && p.contextWindow > 0) {
+    return {
+      usedTokens: used,
+      limitTokens: p.contextWindow,
+      percent: Math.min(100, Math.round((used / p.contextWindow) * 100)),
+      source: 'projection',
+    };
   }
-  if (ctx.get('sessionController')?.projections) {
-    const v = await ctx.sessionController.projections({ sessionId });
-    const p = v?.values?.contextPressure ?? v?.values?.contextPressure;
-    if (p?.contextWindow) return toContext(p.pressureTokens ?? p.projectedTokens, p.contextWindow, 'projection');
-  }
-  // fold events
-  const record = await readRecord(ctx, sessionId);
-  const window = lastRequestContext(record.events)?.contextWindow;
-  const used = lastAssistantUsage(record.events)?.inputTokens;
-  if (window && used) return toContext(used, window, 'fold');
-  return { usedTokens: null, limitTokens: null, percent: null, source:'unknown' };
+  return { usedTokens: null, limitTokens: null, percent: null, source: 'unknown' };
 }
 ```
 

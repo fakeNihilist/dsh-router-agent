@@ -166,6 +166,76 @@ export const CSS = `
   opacity: .78;
 }
 .dra-edge.dim { opacity: .18; }
+.dra-edge[data-dim="true"] { opacity: .18; }
+.dra-edge[data-turn-edge="true"] {
+  stroke: color-mix(in srgb, var(--dra-accent) 34%, var(--dra-border));
+  stroke-width: 1.2;
+  opacity: .62;
+}
+.dra-edge[data-turn-edge="true"][data-dim="true"] { opacity: .18; }
+
+.dra-turn {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid color-mix(in srgb, var(--dra-border) 88%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--dra-layer) 92%, var(--dra-bg));
+  box-shadow: 0 2px 10px rgba(0,0,0,.08);
+  cursor: pointer;
+  transition: border-color .15s, box-shadow .15s, background .15s, opacity .18s;
+  user-select: none;
+}
+.dra-turn:hover {
+  border-color: var(--dra-border-strong);
+  background: var(--dra-layer);
+  box-shadow: 0 4px 14px rgba(0,0,0,.12);
+}
+.dra-turn:focus-visible {
+  outline: none;
+  border-color: var(--dra-accent);
+  box-shadow: 0 0 0 2px var(--dra-accent-soft), 0 4px 14px rgba(0,0,0,.12);
+}
+.dra-turn[data-active="true"] {
+  border-color: color-mix(in srgb, var(--dra-accent) 72%, var(--dra-border));
+  background: color-mix(in srgb, var(--dra-accent) 8%, var(--dra-layer));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--dra-accent) 45%, transparent), 0 4px 14px rgba(0,0,0,.14);
+}
+.dra-turn[data-dim="true"] { opacity: .32; }
+.dra-turn-badge {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--dra-layer-3);
+  color: var(--dra-text-2);
+  font-size: 10.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.dra-turn[data-active="true"] .dra-turn-badge {
+  background: var(--dra-accent-soft);
+  color: var(--dra-accent);
+}
+.dra-turn-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dra-text);
+  font-size: 12px;
+  font-weight: 500;
+}
+.dra-turn-time {
+  flex: 0 0 auto;
+  color: var(--dra-text-3);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 
 .dra-node {
   position: absolute;
@@ -691,6 +761,9 @@ export const CSS = `
   cursor: pointer;
 }
 .dra-auto input { position: absolute; opacity: 0; pointer-events: none; }
+.dra-auto input:focus-visible + .dra-switch {
+  box-shadow: 0 0 0 3px var(--dra-accent-soft);
+}
 .dra-switch {
   position: relative;
   width: 28px;
@@ -716,6 +789,13 @@ export const CSS = `
 .dra-auto[data-on="true"] { color: var(--dra-warn); }
 .dra-auto[data-manual="true"] { opacity: .45; cursor: not-allowed; }
 .dra-auto[data-manual="true"] .dra-switch { background: color-mix(in srgb, var(--dra-text-3) 24%, transparent); }
+.dra-setting-control .dra-setting-toggle {
+  display: inline-flex;
+  margin: 0;
+  padding: 0 2px;
+  font-size: 12.5px;
+  font-weight: 550;
+}
 
 .dra-proposal {
   margin-bottom: 8px;
@@ -853,6 +933,37 @@ export const CSS = `
 .dra-field label { display: block; margin-bottom: 6px; color: var(--dra-text-2); font-size: 12px; font-weight: 600; }
 .dra-field .dra-select { width: 100%; display: flex; }
 .dra-field-help { margin-top: 5px; color: var(--dra-text-3); font-size: 12px; line-height: 1.5; }
+
+/* Settings: label + one-line hint on the left, control on the right. */
+.dra-modal-settings { width: min(620px, 100%); }
+.dra-modal-settings .dra-modal-body { padding: 4px 18px 8px; }
+.dra-settings-list { display: flex; flex-direction: column; }
+.dra-setting-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(220px, 280px);
+  align-items: center;
+  gap: 24px;
+  padding: 11px 0;
+  border-bottom: 1px solid var(--dra-border);
+}
+.dra-setting-row:last-child { border-bottom: 0; }
+.dra-setting-copy { min-width: 0; }
+.dra-setting-copy label {
+  display: block;
+  margin: 0;
+  color: var(--dra-text);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.dra-setting-desc { margin-top: 2px; color: var(--dra-text-3); font-size: 11.5px; line-height: 1.45; }
+.dra-setting-control { display: flex; align-items: center; justify-content: flex-end; min-width: 0; }
+.dra-setting-control .dra-select { flex: 1 1 auto; min-width: 0; display: flex; }
+.dra-modal-settings .dra-error { margin: 8px 0 0; padding: 7px 9px; font-size: 12px; }
+@container (max-width: 680px) {
+  .dra-modal-settings .dra-setting-row { grid-template-columns: minmax(0, 1fr); gap: 6px; align-items: start; }
+  .dra-modal-settings .dra-setting-control { justify-content: flex-start; }
+}
 
 .dra-list { display: flex; flex-direction: column; gap: 6px; }
 .dra-list-row {

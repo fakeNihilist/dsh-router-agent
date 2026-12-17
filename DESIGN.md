@@ -11,7 +11,7 @@
 > **已实现（2026-11-19）**：见 `STATUS.md`、UI 验收截图（本地生成，不随仓库发布）、Host API `docs/API.md`、验收矩阵 `docs/ACCEPTANCE.md`。
 >
 > **工程实现以 `PLAN.md` 为准。** 本稿的 `main` 槽说明、HTTP 路径、fork 的 messageId、context 事件、
-> 模式/权限按 prompt 传递等写法，已在 `PLAN.md` 第 2 节按 DSH 0.2.2 真实 API 修正：
+> 模式/权限按 prompt 传递等写法，已在 `PLAN.md` 第 2 节按 DSH 0.3.0-rc.3 真实 API 修正：
 > `main` 用 `key`、浏览器 API 走 `/api`、fork 用 `atSeq`、context 走 projection、plan/permission 是会话级。
 
 ---
@@ -76,6 +76,8 @@ RA 不读代码，所以它能生成的“交接包”只能是二手结论；�
 **界面只渲染 L0。** L1 不进入详情、不进入卡片、不进入 tooltip。详情里的分叉点下拉会显示“T9 · 速度曲线与回放联动”这类边界标签，它是分叉控制的必要标签，不是概览或血缘展示。
 
 **血缘只有一种呈现：画布上的父子连接线。** 详情没有血缘文本，节点没有 `T9`/分支数徽章。
+
+> 后续可选功能（设置 `showTurns`，默认关闭）：开启后在会话节点下方（横向排列时在右侧）以有界网格带展示其已完成轮次为只读小节点（`Tn` + 提问截断 + 时间），最多最近 100 轮；属于用户主动开启的轮次视图，不影响默认界面约束。
 
 ---
 
@@ -237,7 +239,7 @@ RA 是一个受限 preset 的真实会话，**只有 4 个工具**：
 | `ra_history` | 读最近的路由判断与用户指定会话的近期输入 |
 | `ra_propose` | 写一个提议（route / fork / new / ask）；默认等待确认，自动模式下由 Host 校验后直接执行 |
 
-没有 `fs`、`bash`、`web`、`subagent`、`workflow`。所以“不读代码、不写代码”是能力缺失，不是提示词约束。
+没有 `fs`、`bash`、`web`、`subagent`、`workflow`。所以“不读代码、不写代码”是能力缺失，不是提示词约束。0.3.0-rc.3 的 Router preset 用 `@deepseek-ai/dsh-tool-registry-native` 的 `config.allow` 白名单固定这四个 `ra_*` 工具；白名单同时过滤全局继承工具和各 Agent 私有提供方（例如默认开启的 Computer Use `cua_run_code`），`restrict({deny})` 与 `tools.guard` 仍作为纵深兜底。
 
 ### 4.2 执行边界
 
@@ -903,7 +905,7 @@ RA：《发卡机槽位状态与轨迹回放调整》 · 同一功能；卡槽�
 
 - 每项目一个 RA 会话，存 `state.raSessionId`。
 - preset 只能通过 profile bundle 注册（动态 cordis 插件不能注册 preset）。
-- 工具白名单就是第 4 节的 4 个工具。
+- 工具白名单就是第 4 节的 4 个工具（0.3.0-rc.3：native registry `allow` 为主，动态 deny + guard 兜底）。
 - system prompt 包含：角色、判断规则、证据要求、只能 propose、输出格式、**不生成交接包**。
 - 自动模式：system prompt 禁止 `ask`，必须在候选中选一个并说明不确定性；由 Host 直接执行。
 - RA 的所有查询都默认过滤 `tracking=false`；已停止跟踪的会话不能成为 route/fork 目标。

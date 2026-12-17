@@ -31,11 +31,10 @@ function makeCtx({ failRestrict = false } = {}) {
   const ctx = {
     routerAgent: service,
     logger: { warn() {} },
-    root: {
-      on(event, listener) {
-        listeners.set(event, listener);
-        return () => listeners.delete(event);
-      },
+    // Cordis 4 removed `ctx.root`; the plugin listens on its own scoped context.
+    on(event, listener) {
+      listeners.set(event, listener);
+      return () => listeners.delete(event);
     },
     effect(effect) {
       const dispose = effect();
@@ -52,7 +51,7 @@ function makeCtx({ failRestrict = false } = {}) {
       },
     },
     tools: {
-      schemas() {
+      getAll() {
         return globalTools;
       },
       restrict(filter) {

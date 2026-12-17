@@ -23,6 +23,7 @@ test('ensure creates the sidecar, gitignore and default settings', async () => {
     assert.equal(state.settings.composer.permissions, 'workspace-write');
     assert.equal(state.settings.autoAsk, 'keep');
     assert.equal(state.settings.trackingDays, 7);
+    assert.equal(state.settings.showTurns, false);
     assert.equal(state.onboarding.status, 'awaiting');
     assert.match(await readFile(join(dir, '.dsh_RA', '.gitignore'), 'utf8'), /^\*/);
   });
@@ -66,7 +67,6 @@ test('briefs, proposals and history round-trip', async () => {
       lastActiveAt: 1,
     });
     assert.equal((await store.getBrief('s1')).title, 'T');
-    assert.equal((await store.listBriefs()).length, 1);
     await store.saveProposal({ token: 'tok', status: 'pending' });
     assert.equal((await store.getProposal('tok')).status, 'pending');
     assert.equal((await store.listProposals()).length, 1);

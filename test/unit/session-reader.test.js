@@ -83,6 +83,21 @@ test('extractiveBrief produces a useful overview without a model', () => {
   assert.ok(brief.decisions.some((line) => line.includes('已补充用例')));
 });
 
+test('a user message without text still gets a readable boundary label', () => {
+  const analysis = analyzeEvents([
+    event(0, 'turn/start', { turn: 1 }),
+    event(1, 'user/message', {
+      content: [{ type: 'image', attachment: { id: 'img' } }],
+      source: { kind: 'user' },
+      role: 'user',
+      id: 'u1',
+    }),
+    event(2, 'turn/end', { turn: 1, reason: 'success' }),
+  ]);
+  assert.equal(analysis.boundaries.length, 1);
+  assert.equal(analysis.boundaries[0].label, '第 1 轮');
+});
+
 test('sameProject normalizes separators and cwd spelling', () => {
   assert.equal(sameProject('D:/tmp/dsh-ra-test', 'D:\\tmp\\dsh-ra-test'), true);
   assert.equal(sameProject('D:/tmp/a', 'D:/tmp/b'), false);
@@ -156,3 +171,55 @@ test('cold sessions reuse the analysis until their updatedAt changes', async () 
   assert.equal(reads, 2);
 });
 
+test('context occupancy matches DSH ContextMeter: projectedTokens first, capped at 100%', async () => {
+  const reader = new SessionReader({}, {});
+  const record = { analysis: { pressure: 999999, contextWindow: 1000 } };
+  const withPressure = async (contextPressure) =>
+    reader.context('s', record, contextPressure === null ? null : { values: { contextPressure } });
+
+  assert.deepEqual(await withPressure({ projectedTokens: 177605, pressureTokens: 175432, contextWindow: 1048576 }), {
+    usedTokens: 177605,
+    limitTokens: 1048576,
+    percent: 17,
+    source: 'projection',
+  });
+  // DSH falls back to pressureTokens only when projectedTokens is absent.
+  assert.deepEqual(await withPressure({ pressureTokens: 500, contextWindow: 1000 }), {
+    usedTokens: 500,
+    limitTokens: 1000,
+    percent: 50,
+    source: 'projection',
+  });
+  // Zero used tokens is a real sample, not a missing value; it must not fall
+  // through to a different logged estimate.
+  assert.deepEqual(await withPressure({ projectedTokens: 0, pressureTokens: 600, contextWindow: 1000 }), {
+    usedTokens: 0,
+    limitTokens: 1000,
+    percent: 0,
+    source: 'projection',
+  });
+  // The DSH meter caps percent at 100 even if pressure exceeds the window.
+  assert.deepEqual(await withPressure({ projectedTokens: 1200000, pressureTokens: 1100000, contextWindow: 1000000 }), {
+    usedTokens: 1200000,
+    limitTokens: 1000000,
+    percent: 100,
+    source: 'projection',
+  });
+});
+
+test('context occupancy is unknown without a complete contextPressure projection', async () => {
+  const reader = new SessionReader({}, {});
+  // The record has old log-derived usage, but DSH's meter renders nothing
+  // without a complete projection, so the Router card must stay unknown too.
+  const record = { analysis: { pressure: 150000, contextWindow: 200000 } };
+  const unknown = { usedTokens: null, limitTokens: null, percent: null, source: 'unknown' };
+  for (const projection of [
+    null,
+    { values: {} },
+    { kind: 'migration-required', values: {} },
+    { values: { contextPressure: { pressureTokens: 100 } } },
+    { values: { contextPressure: { contextWindow: 1000 } } },
+  ]) {
+    assert.deepEqual(await reader.context('s', record, projection), unknown);
+  }
+});

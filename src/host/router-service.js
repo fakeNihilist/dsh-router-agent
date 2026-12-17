@@ -43,8 +43,6 @@ const PROJECT_OPS = new Set([
 
 const AUTO_ASK_VALUES = new Set(['keep', 'suggest', 'decide']);
 
-const low = (value) => (typeof value === 'string' ? value.toLowerCase() : '');
-
 /** This Host's auto-mode policy for an RA `ask` proposal. */
 function autoAskPolicy(settings) {
   const value = settings?.autoAsk;
@@ -85,6 +83,7 @@ export class RouterService {
     this.turnTimers = new Map();
     this.indexing = new Set();
     this.workspaceRepaired = new Set();
+    this.workspaceRepairs = new Map();
     this.lastPrunedAt = 0;
     this.disposed = false;
   }
@@ -98,6 +97,7 @@ export class RouterService {
     for (const timer of this.turnTimers.values()) clearTimeout(timer);
     this.turnTimers.clear();
     this.workspaceRepaired.clear();
+    this.workspaceRepairs.clear();
   }
 
   refreshProbe() {
@@ -239,34 +239,49 @@ export class RouterService {
   async repairWorkspaceMembers(project, summaries) {
     const key = this.taskKey(project);
     if (this.workspaceRepaired.has(key)) return;
-    this.workspaceRepaired.add(key);
-    const workspace = await this.workspaceFor(project);
-    if (!workspace) return;
-    const registry = this.ctx.get?.('workspaceRegistry');
-    const archived = new Set((registry?.archivedSessionIds ?? []).map(String));
-    const members = new Set((workspace.sessionIds ?? []).map(String));
-    for (const summary of summaries) {
-      if (!summary.cwd || !sameProject(summary.cwd, project)) continue;
-      if (summary.origin === 'subagent') continue;
-      if (archived.has(String(summary.sessionId))) continue;
-      if (members.has(String(summary.sessionId))) continue;
-      try {
-        await workspace.attachSession(summary.sessionId);
-        members.add(String(summary.sessionId));
-      } catch (error) {
-        this.ctx.logger?.warn?.(
-          '[dsh-router-agent] workspace repair failed for %s: %o',
-          summary.sessionId,
-          error,
-        );
+    // Concurrent collects (panel read + tool call) share one in-flight repair;
+    // otherwise both pass the membership check above and attach the same
+    // Sessions twice. A missing Workspace leaves the project unmarked so a
+    // later collect retries once the registry is ready.
+    const inFlight = this.workspaceRepairs.get(key);
+    if (inFlight) return inFlight;
+    const task = (async () => {
+      const workspace = await this.workspaceFor(project);
+      if (!workspace) return;
+      this.workspaceRepaired.add(key);
+      const registry = this.ctx.get?.('workspaceRegistry');
+      const archived = new Set((registry?.archivedSessionIds ?? []).map(String));
+      const members = new Set((workspace.sessionIds ?? []).map(String));
+      for (const summary of summaries) {
+        if (!summary.cwd || !sameProject(summary.cwd, project)) continue;
+        if (summary.origin === 'subagent') continue;
+        if (archived.has(String(summary.sessionId))) continue;
+        if (members.has(String(summary.sessionId))) continue;
+        try {
+          await workspace.attachSession(summary.sessionId);
+          members.add(String(summary.sessionId));
+        } catch (error) {
+          this.ctx.logger?.warn?.(
+            '[dsh-router-agent] workspace repair failed for %s: %o',
+            summary.sessionId,
+            error,
+          );
+        }
       }
-    }
+    })().finally(() => this.workspaceRepairs.delete(key));
+    this.workspaceRepairs.set(key, task);
+    return task;
   }
 
   async modelCatalog() {
     if (this.modelCache.catalog && Date.now() - this.modelCache.at < 60000) return this.modelCache.catalog;
     try {
-      const catalog = await this.ctx.sessionController.modelCatalog();
+      // DSH 0.3.0-rc.3 moved the catalog off the Session controller into the
+      // `models` Remote namespace's Host service (`ctx.modelController`). It
+      // is optional: extractive briefs and the panel still work without it.
+      const controller = this.ctx.get?.('modelController');
+      if (typeof controller?.catalog !== 'function') return null;
+      const catalog = await controller.catalog();
       this.modelCache = { at: Date.now(), catalog };
       return catalog;
     } catch {
@@ -721,7 +736,10 @@ export class RouterService {
       boundaries: row.boundaries.slice(-TREE_BOUNDARY_LIMIT).map((boundary) => ({
         turn: boundary.turn,
         atSeq: boundary.atSeq,
-        label: boundary.label,
+        label: String(boundary.label ?? '').trim() || `第 ${boundary.turn} 轮`,
+        // Missing/zero time must not render a placeholder “—” as if it were
+        // the turn's timestamp; the client hides an empty time label.
+        timeLabel: Number(boundary.time) > 0 ? SessionReader.label(Number(boundary.time)) : '',
       })),
       boundaryCount: row.boundaries.length,
       plan: row.plan,
@@ -837,7 +855,19 @@ export class RouterService {
       at: Date.now(),
       raSessionId: ra.sessionId,
     });
-    await store.setSettings({ composer: nextComposer });
+    // Ask is the only path that persists composer preferences (the settings
+    // dialog does not own them), but a state write is only needed when the
+    // user actually changed something; rewriting identical values would add
+    // sidecar I/O and lock contention on every task.
+    const savedComposer = state.settings.composer;
+    if (
+      !savedComposer ||
+      savedComposer.mode !== nextComposer.mode ||
+      savedComposer.permissions !== nextComposer.permissions ||
+      !!savedComposer.auto !== nextComposer.auto
+    ) {
+      await store.setSettings({ composer: nextComposer });
+    }
     const policy = autoAskPolicy(state.settings);
     const autoLines =
       nextComposer.auto && policy === 'decide'
@@ -2025,6 +2055,7 @@ export class RouterService {
     if (has('indexModel')) patch.indexModel = validModel(settings.indexModel);
     if (has('defaultSessionModel')) patch.defaultSessionModel = validModel(settings.defaultSessionModel);
     if (has('autoAsk') && AUTO_ASK_VALUES.has(settings.autoAsk)) patch.autoAsk = settings.autoAsk;
+    if (has('showTurns') && typeof settings.showTurns === 'boolean') patch.showTurns = settings.showTurns;
     if (has('trackingDays')) {
       const days = Number(settings.trackingDays);
       if (Number.isFinite(days) && days >= 1 && days <= 365) patch.trackingDays = Math.round(days);
@@ -2228,13 +2259,13 @@ export class RouterService {
     let names = [];
     let toolError = null;
     try {
-      names = tools.schemas(agent).map((schema) => schema.name);
-    } catch {
-      try {
-        names = tools.schemas(agent.ctx).map((schema) => schema.name);
-      } catch (inner) {
-        toolError = String(inner?.message ?? inner);
-      }
+      // `tools.schemas()` was removed in DSH 0.3.0-rc.3; `getAll(agent)` lists
+      // the definitions the selected root offers that Agent.
+      names = (tools.getAll(agent) ?? []).map((definition) => definition.name);
+    } catch (error) {
+      // getAll() takes the Agent (a ScopeKey), not a Context; there is no
+      // unscoped fallback that would answer for this Agent's preset root.
+      toolError = String(error?.message ?? error);
     }
     return { ok: true, preset: agent.session.header.agentPreset, status: agent.status, tools: names, toolError };
   }

@@ -30,7 +30,7 @@
       "running": false,
       "live": false,
       "context": { "usedTokens": 62000, "limitTokens": 200000, "percent": 31, "source": "projection" },
-      "boundaries": [{ "turn": 1, "atSeq": 9, "label": "登录页表单校验总是误报" }],
+      "boundaries": [{ "turn": 1, "atSeq": 9, "label": "登录页表单校验总是误报", "timeLabel": "14:39" }],
       "boundaryCount": 1,
       "plan": { "active": false, "pending": false },
       "permissions": "workspace-write",
@@ -54,6 +54,7 @@
     "defaultSessionModel": null,
     "autoAsk": "keep",
     "trackingDays": 7,
+    "showTurns": false,
     "composer": { "mode": "standard", "permissions": "workspace-write", "auto": false }
   },
   "models": { "default": { "provider": "deepseek-official", "model": "deepseek-flash" }, "groups": [] },
@@ -67,9 +68,9 @@
 - 树和“全部会话”列表始终只读取 `selectedProject` 的 cwd；`state()` 传入的全局摘要会先按项目过滤，不会跨项目泄漏。切换 `project` 会重建这两部分。
 - `allSessions` 是当前项目的全部真实会话（排除 Router 会话、subagent 与空白 starter 会话）；`tracked` 表示当前是否纳入索引，`reason` 为未纳入时的原因：`stopped | older`。`untracked` 是它的兼容子集。
 - 根/兄弟顺序由客户端用 `lastActiveAt` 计算；`edges` 是 sidecar 解析后的父子关系。
-- `context.source` 为 `projection`（`contextPressure`）、`fold`（`assistant/message.usage` + `request/context.contextWindow`）或 `unknown`。
+- `context` 与 DSH 对话区的上下文指针同一口径：只读取 `contextPressure`，`usedTokens = projectedTokens ?? pressureTokens`，`limitTokens = contextWindow`，`percent = min(100, round(used / window × 100))`。`context.source` 正常为 `projection`；投影或任一字段缺失时为 `unknown`（`usedTokens` / `limitTokens` / `percent` 均为 `null`），不再用日志里的 `assistant/message.usage` 或 `request/context` 另算一个可能不一致的数字。
 - `lastActiveAt` 优先取日志末尾事件时间（不是最后一次用户提问时间）。
-- `boundaries` 最多下发最近 100 条；`boundaryCount` 是完整边界数（分叉选择/校验仍可在服务端使用完整列表）。
+- `boundaries` 最多下发最近 100 条；`boundaryCount` 是完整边界数（分叉选择/校验仍可在服务端使用完整列表）。每项含 `turn / atSeq / label / timeLabel`：`turn` 来自 `turn/end`，空 label 回退为 `第 N 轮`；`timeLabel` 用 Host 本地时间（今天 `HH:mm`、昨天 `昨天`、更早 `M/D`），时间缺失或为 0 时为空字符串（客户端不渲染时间）。画布对空 label、非正整数/重复 turn 还会再做一次回退、去重和排序。
 - 树行**不包含** brief 的 `overview`，详情里也不渲染概览。
 - `projects[].sessions` 是项目全部可跟踪会话数，`tracked` 是当前跟踪窗口内（或已固定）的数量；项目下拉同时显示两者。`tracked` 只从各项目 sidecar 的 `trackingDays/stopped/pinned` 计算，不会为了计数读取全部项目树。
 - `onboarding.status` 为 `awaiting | running | complete | skipped | failed`。`awaiting` 表示等待用户确认索引；Host 不会自动调用模型。`skipped` 表示用户选择稍后，此时仍可路由。
@@ -79,6 +80,8 @@
 ### `GET /api/router/probe`
 
 `{ ok, probe, blockers }`。probe 是当前进程实际存在的能力，不缓存旧版本结果。
+
+0.3.0-rc.3 起 `probe` 的关键字段：`sessionController.{list,create,fork,prompt,projections,selectModel,rename,resolveAgent}`、`models.catalog`（`ctx.modelController.catalog()`）、`sessionQuery.{listSessions,filterSessions,readSession,observeSession}`、`tools.{register,getAll,restrict,guard}`、`toolGuard`、`projections`（`getProjections` 或兼容的 `snapshot`）、`compaction`/`compact`/`commands`/`planMode`/`permissionPresets`/`approval`/`llmStream`/`fetch`/`webServer`/`systemPrompt`/`agentPresets`/`sessionTitle`/`workspaceRegistry`。已移除的 `sessionController.modelCatalog`、`sessionQuery.inspectSession` 与 `agents.resolveAgent` 不再出现；`sandboxPolicy` 只是信息项，不参与 blockers。
 
 历史通过 `POST /api/router/api { op:'history' }` 读取。
 
@@ -102,7 +105,7 @@ content-type: application/json
 ### `ask`
 
 ```json
-{ "op": "ask", "project": "D:/code/example-project", "task": "补一个验证码刷新后的用例", "composer": { "mode": "plan", "permissions": "read-only", "auto": false } }
+{ "op": "ask", "project": "D:/code/example-project", "task": "补一个验证码刷新后的用例", "composer": { "mode": "plan", "permissions": "workspace-write", "auto": false } }
 ```
 
 - 首次调用创建/恢复该项目的 Router 会话（`agentPreset: 'router'`）。
@@ -132,7 +135,7 @@ content-type: application/json
 { "op": "raMode", "project": "..." }
 ```
 
-只读读取该项目 Router Agent 会话的 `plan` 投影，返回 `{ ok, sessionId, plan }`。面板进入项目时用它对齐“操作权限”下拉，避免保存过“计划模式”而 Router 会话实际不是；不会创建或恢复 RA，读不到时按 `plan: false` 处理。
+只读读取该项目 Router Agent 会话的 `plan` 投影，返回 `{ ok, sessionId, plan }`。面板进入项目时用它对齐“操作权限”下拉，避免保存过“计划模式”而 Router 会话实际不是；不会创建或恢复 RA，读不到时按 `plan: false` 处理。若用户在请求期间已手动改过操作权限，客户端保留用户选择、不回写。
 
 ### `retry`
 
@@ -247,12 +250,13 @@ content-type: application/json
     "indexModel": { "provider": "deepseek-official", "model": "deepseek-chat" },
     "defaultSessionModel": { "provider": "deepseek-official", "model": "deepseek-chat" },
     "autoAsk": "keep",
-    "trackingDays": 14
+    "trackingDays": 14,
+    "showTurns": true
   }
 }
 ```
 
-布局只接受 `vertical | horizontal`；模型只接受 `{provider, model, reasoningEffort?}`；`autoAsk` 只接受 `keep | suggest | decide`；`trackingDays` 接受 1–365 的整数。字段缺省表示“保持不变”，显式 `null` 表示清空并跟随部署默认；只改 `raModel` 不会重置 `layout`。`raModel` 只作用于 Router 对话；`indexModel` 只作用于 brief 构建/刷新（为空时跟随模型目录默认）。保存 `raModel` 后如果 RA 会话 live，立即 `agent.model.select`；清空时尝试选择模型目录默认。保存 `trackingDays` 会同步旧的 `state.tracking.days` 并清空项目列表缓存。
+布局只接受 `vertical | horizontal`；模型只接受 `{provider, model, reasoningEffort?}`；`autoAsk` 只接受 `keep | suggest | decide`；`trackingDays` 接受 1–365 的整数；`showTurns` 只接受布尔值（默认 `false`，按项目持久化），控制画布是否展示已完成轮次的只读节点：每个会话最多最近 100 轮，在会话下方（横向排列时在右侧）按有界网格带排列（纵向最多 8 列、横向最多 12 行），点击仅高亮该轮、跨状态轮询保留，Escape/再点取消；不改变选中会话或打开详情。开启后首屏适配最低缩放到 28%，并按可用宽度自动减少纳入适配的根子树。字段缺省表示“保持不变”，显式 `null` 表示清空并跟随部署默认；只改 `raModel` 不会重置 `layout`。`raModel` 只作用于 Router 对话；`indexModel` 只作用于 brief 构建/刷新（为空时跟随模型目录默认，目录来自可选的 `ctx.modelController.catalog()`）。保存 `raModel` 后如果 RA 会话 live，立即 `agent.model.select`；清空时尝试选择模型目录默认。保存 `trackingDays` 会同步旧的 `state.tracking.days` 并清空项目列表缓存。
 
 ### `rename`
 
@@ -303,6 +307,7 @@ content-type: application/json
     "defaultSessionModel": null,
     "autoAsk": "keep",
     "trackingDays": 7,
+    "showTurns": false,
     "composer": { "mode": "standard", "permissions": "workspace-write", "auto": false }
   },
   "onboarding": { "status": "awaiting|running|complete|skipped|failed", "total": 13, "done": 13, "current": null, "failed": [] },

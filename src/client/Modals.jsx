@@ -31,6 +31,19 @@ function Head({ title, onClose }) {
   );
 }
 
+/** One settings row: label + short description on the left, control on the right. */
+function SettingRow({ htmlFor, label, hint, children }) {
+  return (
+    <div className="dra-setting-row">
+      <div className="dra-setting-copy">
+        <label htmlFor={htmlFor}>{label}</label>
+        <div className="dra-setting-desc">{hint}</div>
+      </div>
+      <div className="dra-setting-control">{children}</div>
+    </div>
+  );
+}
+
 export function SettingsModal({ settings, models, onSave, onClose }) {
   const [layout, setLayout] = useState(settings?.layout ?? 'vertical');
   const savedRa = modelValue(settings?.raModel);
@@ -42,6 +55,7 @@ export function SettingsModal({ settings, models, onSave, onClose }) {
   const [fresh, setFresh] = useState(() => savedFresh || fallbackModel);
   const [autoAsk, setAutoAsk] = useState(settings?.autoAsk ?? 'keep');
   const [trackingDays, setTrackingDays] = useState(String(settings?.trackingDays ?? 7));
+  const [showTurns, setShowTurns] = useState(!!settings?.showTurns);
   const [busy, setBusy] = useState(false);
   const groups = models?.groups ?? [];
   // The dropdown no longer offers a "deployment default" row. When the user
@@ -59,6 +73,7 @@ export function SettingsModal({ settings, models, onSave, onClose }) {
         defaultSessionModel: modelForSave(fresh, savedFresh),
         autoAsk,
         trackingDays: Number(trackingDays),
+        showTurns,
       });
       onClose?.();
     } catch {
@@ -69,104 +84,110 @@ export function SettingsModal({ settings, models, onSave, onClose }) {
     }
   };
   return (
-    <Mask onClose={onClose} label="Router 设置">
+    <Mask onClose={onClose} label="Router 设置" className="dra-modal-settings">
       <Head title="Router 设置" onClose={onClose} />
       <div className="dra-modal-body">
-        <div className="dra-field">
-          <label htmlFor="dra-layout">节点排列方式</label>
-          <Select
-            id="dra-layout"
-            value={layout}
-            onChange={setLayout}
-            options={[
-              { value: 'vertical', label: '纵向 · 根从左到右，分叉向下' },
-              { value: 'horizontal', label: '横向 · 根从上到下，分叉向右' },
-            ]}
-            ariaLabel="节点排列方式"
-          />
-        </div>
-        <div className="dra-field">
-          <label htmlFor="dra-ra-model">Router 模型（对话）</label>
-          <Select
-            id="dra-ra-model"
-            value={ra}
-            onChange={setRa}
-            groups={modelGroups(groups)}
-            disabled={groups.length === 0}
-            placeholder="选择模型"
-            ariaLabel="Router 模型"
-            menuMinWidth={260}
-          />
-          <div className="dra-field-help">只用于 Router 的对话与路由判断，不改变目标会话的模型。</div>
-        </div>
-        <div className="dra-field">
-          <label htmlFor="dra-index-model">索引模型</label>
-          <Select
-            id="dra-index-model"
-            value={index}
-            onChange={setIndex}
-            groups={modelGroups(groups)}
-            disabled={groups.length === 0}
-            placeholder="选择模型"
-            ariaLabel="索引模型"
-            menuMinWidth={260}
-          />
-          <div className="dra-field-help">
-            用于首次建立索引和后台摘要刷新；默认跟随部署默认模型。选择更强的模型会更准，也更贵。
+        <div className="dra-settings-list">
+          <SettingRow htmlFor="dra-layout" label="排列方式" hint="纵向分叉向下，横向向右。">
+            <Select
+              id="dra-layout"
+              value={layout}
+              onChange={setLayout}
+              options={[
+                { value: 'vertical', label: '纵向' },
+                { value: 'horizontal', label: '横向' },
+              ]}
+              ariaLabel="排列方式"
+            />
+          </SettingRow>
+          <SettingRow htmlFor="dra-ra-model" label="Router 模型" hint="仅用于对话与路由。">
+            <Select
+              id="dra-ra-model"
+              value={ra}
+              onChange={setRa}
+              groups={modelGroups(groups)}
+              disabled={groups.length === 0}
+              placeholder="选择模型"
+              ariaLabel="Router 模型"
+              menuMinWidth={260}
+            />
+          </SettingRow>
+          <SettingRow htmlFor="dra-index-model" label="索引模型" hint="用于建立索引和刷新摘要。">
+            <Select
+              id="dra-index-model"
+              value={index}
+              onChange={setIndex}
+              groups={modelGroups(groups)}
+              disabled={groups.length === 0}
+              placeholder="选择模型"
+              ariaLabel="索引模型"
+              menuMinWidth={260}
+            />
+          </SettingRow>
+          <SettingRow htmlFor="dra-new-model" label="新会话模型" hint="用于新建和分叉。">
+            <Select
+              id="dra-new-model"
+              value={fresh}
+              onChange={setFresh}
+              groups={modelGroups(groups)}
+              disabled={groups.length === 0}
+              placeholder="选择模型"
+              ariaLabel="新会话模型"
+              menuMinWidth={260}
+            />
+          </SettingRow>
+          <SettingRow htmlFor="dra-auto-ask" label="自动执行追问" hint="仅在开启自动执行时生效。">
+            <Select
+              id="dra-auto-ask"
+              value={autoAsk}
+              onChange={setAutoAsk}
+              options={[
+                { value: 'keep', label: '保留追问' },
+                { value: 'suggest', label: '采用首个建议' },
+                { value: 'decide', label: '交给 RA 判断' },
+              ]}
+              ariaLabel="自动执行追问"
+              menuMinWidth={220}
+            />
+          </SettingRow>
+          <SettingRow htmlFor="dra-tracking-days" label="跟踪范围" hint="超出范围的旧会话不纳入索引。">
+            <Select
+              id="dra-tracking-days"
+              value={trackingDays}
+              onChange={setTrackingDays}
+              options={[
+                { value: '3', label: '3 天' },
+                { value: '7', label: '7 天' },
+                { value: '14', label: '14 天' },
+                { value: '30', label: '30 天' },
+                { value: '90', label: '90 天' },
+              ]}
+              ariaLabel="跟踪范围"
+            />
+          </SettingRow>
+          <div className="dra-setting-row">
+            <div className="dra-setting-copy">
+              <label htmlFor="dra-show-turns">展示会话轮次</label>
+              <div className="dra-setting-desc">在会话下方只读显示已完成轮次。</div>
+            </div>
+            <div className="dra-setting-control">
+              <label className="dra-auto dra-setting-toggle" data-on={showTurns ? 'true' : 'false'}>
+                <input
+                  id="dra-show-turns"
+                  type="checkbox"
+                  checked={showTurns}
+                  onChange={(event) => setShowTurns(event.target.checked)}
+                  aria-label="展示会话轮次"
+                />
+                <span className="dra-switch" />
+                <span>{showTurns ? '已开启' : '已关闭'}</span>
+              </label>
+            </div>
           </div>
         </div>
-        <div className="dra-field">
-          <label htmlFor="dra-new-model">新会话默认模型</label>
-          <Select
-            id="dra-new-model"
-            value={fresh}
-            onChange={setFresh}
-            groups={modelGroups(groups)}
-            disabled={groups.length === 0}
-            placeholder="选择模型"
-            ariaLabel="新会话默认模型"
-            menuMinWidth={260}
-          />
-          <div className="dra-field-help">用于 Router 新建和分叉的会话；已有会话保持原模型。</div>
-        </div>
-        <div className="dra-field">
-          <label htmlFor="dra-auto-ask">自动执行遇到追问时</label>
-          <Select
-            id="dra-auto-ask"
-            value={autoAsk}
-            onChange={setAutoAsk}
-            options={[
-              { value: 'keep', label: '保留追问 · 等用户回答' },
-              { value: 'suggest', label: '自动采用第一个建议项' },
-              { value: 'decide', label: '交给 RA 判断 · 不允许追问' },
-            ]}
-            ariaLabel="自动执行遇到追问时"
-            menuMinWidth={240}
-          />
-          <div className="dra-field-help">
-            仅在输入区开启“自动执行”时生效；关闭自动执行时始终保留追问。
-          </div>
-        </div>
-        <div className="dra-field">
-          <label htmlFor="dra-tracking-days">跟踪范围</label>
-          <Select
-            id="dra-tracking-days"
-            value={trackingDays}
-            onChange={setTrackingDays}
-            options={[
-              { value: '3', label: '最近 3 天' },
-              { value: '7', label: '最近 7 天' },
-              { value: '14', label: '最近 14 天' },
-              { value: '30', label: '最近 30 天' },
-              { value: '90', label: '最近 90 天' },
-            ]}
-            ariaLabel="跟踪范围"
-          />
-          <div className="dra-field-help">
-            只跟踪这个范围内有活动的会话；手动勾选或固定的会话始终保留。修改范围不会删除已有索引。
-          </div>
-        </div>
-        {groups.length === 0 ? <div className="dra-error">没有可用的模型目录，模型设置暂时不可用。</div> : null}
+        {groups.length === 0 ? (
+          <div className="dra-error">模型目录不可用，暂时无法切换模型。</div>
+        ) : null}
       </div>
       <div className="dra-modal-foot">
         <span className="dra-spacer" />

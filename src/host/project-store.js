@@ -26,6 +26,9 @@ const DEFAULT_SETTINGS = {
   // decide = forbid asking and force the RA to pick route/fork/new.
   autoAsk: 'keep',
   trackingDays: 7,
+  // Whether the canvas renders one node per completed turn under each
+  // Session. Off by default; only the explicit Settings toggle turns it on.
+  showTurns: false,
   composer: { mode: 'standard', permissions: 'workspace-write', auto: false },
 };
 
@@ -151,6 +154,7 @@ export class ProjectStore {
       settings.trackingDays = Number(stored.tracking?.days) || base.settings.trackingDays;
     }
     if (!AUTO_ASK_VALUES.has(settings.autoAsk)) settings.autoAsk = 'keep';
+    if (typeof settings.showTurns !== 'boolean') settings.showTurns = false;
     const onboarding = { ...base.onboarding, ...(stored.onboarding ?? {}) };
     // `idle` was the old name for “first run not started yet”. It used to start
     // indexing automatically; now the user has to confirm it explicitly.
@@ -313,16 +317,6 @@ export class ProjectStore {
     });
   }
 
-  async markSummary(sessionId, summary) {
-    return this.update((state) => {
-      state.summary[sessionId] = {
-        ...(state.summary[sessionId] ?? {}),
-        ...summary,
-        updatedAt: new Date().toISOString(),
-      };
-    });
-  }
-
   /** Prune derived state for sessions the project no longer has. */
   async pruneStateKeep(keepIds) {
     return this.update((state) => {
@@ -346,28 +340,12 @@ export class ProjectStore {
     return readJson(this.briefPath(sessionId), null);
   }
 
-  async listBriefs() {
-    await this.ensure();
-    const files = await readdir(this.sessionsDir).catch(() => []);
-    const out = [];
-    for (const file of files) {
-      if (!file.endsWith('.json')) continue;
-      const brief = await readJson(join(this.sessionsDir, file), null);
-      if (brief) out.push(brief);
-    }
-    return out;
-  }
-
   async saveBrief(brief) {
     await this.ensure();
     await writeJson(this.briefPath(brief.sessionId), brief);
     // The derived state.summary row is written in one batch by collect();
     // writing the whole state for every brief would multiply poll I/O.
     return brief;
-  }
-
-  async deleteBrief(sessionId) {
-    await rm(this.briefPath(sessionId), { force: true }).catch(() => {});
   }
 
   /**

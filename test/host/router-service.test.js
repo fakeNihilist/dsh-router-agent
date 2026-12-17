@@ -81,6 +81,7 @@ async function createHarness() {
         records.get(id).session.createdAt,
       running: false,
       blank,
+      agentAvailable: false,
       parentSessionId: parentSessionId ?? undefined,
       projections: { kind: 'cached', asOfSeq: 0, values: { agentPreset: 'standard', title } },
     });
@@ -155,6 +156,18 @@ async function createHarness() {
       },
     },
     llm: null,
+    // DSH 0.3.0-rc.3 moved the deployment model catalog from
+    // `sessionController.modelCatalog()` to the optional `modelController`.
+    modelController: {
+      async catalog() {
+        return {
+          default: { provider: 'p', model: 'm' },
+          routableProviders: ['p'],
+          groups: [{ id: 'p', name: 'Provider', models: [{ id: 'm', name: 'Model' }, { id: 'm2', name: 'Model 2' }] }],
+          failures: [],
+        };
+      },
+    },
     compaction: null,
     sessionTitle: null,
     connection: null,
@@ -201,14 +214,6 @@ async function createHarness() {
       },
       async projections({ sessionId }) {
         return { kind: 'sequenced', asOfSeq: 10, values: projectionFor(sessionId) };
-      },
-      async modelCatalog() {
-        return {
-          default: { provider: 'p', model: 'm' },
-          routableProviders: ['p'],
-          groups: [{ id: 'p', name: 'Provider', models: [{ id: 'm', name: 'Model' }, { id: 'm2', name: 'Model 2' }] }],
-          failures: [],
-        };
       },
       async rename({ sessionId, title }) {
         const record = records.get(sessionId);
@@ -326,6 +331,39 @@ test('state indexes only the last 7 days, builds edges and untracked rows', asyn
     const project = state.projects.find((row) => row.project === harness.project);
     assert.equal(project.sessions, 4);
     assert.equal(project.tracked, 2);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test('state context occupancy follows DSH contextPressure and never guesses from usage', async () => {
+  const harness = await createHarness();
+  try {
+    const state = await harness.waitComplete();
+    const row = state.tree.sessions.find((item) => item.sessionId === 'p');
+    assert.deepEqual(row.context, {
+      usedTokens: 25000,
+      limitTokens: 200000,
+      percent: 13,
+      source: 'projection',
+    });
+
+    // Over-cap pressure displays as 100% in DSH's context meter.
+    const pressure = harness.projectionFor('p');
+    pressure.contextPressure = { pressureTokens: 230000, projectedTokens: 240000, contextWindow: 200000 };
+    const clamped = await harness.service.state({ project: harness.project });
+    assert.equal(clamped.tree.sessions.find((item) => item.sessionId === 'p').context.percent, 100);
+
+    // Without the projection the Host must not substitute the log's old
+    // assistant usage (the fixture log has 10k+5k tokens per turn).
+    delete pressure.contextPressure;
+    const unknown = await harness.service.state({ project: harness.project });
+    assert.deepEqual(unknown.tree.sessions.find((item) => item.sessionId === 'p').context, {
+      usedTokens: null,
+      limitTokens: null,
+      percent: null,
+      source: 'unknown',
+    });
   } finally {
     await harness.cleanup();
   }
@@ -671,14 +709,22 @@ test('settings persist auto-ask, index model and the tracking window', async () 
         autoAsk: 'suggest',
         indexModel: { provider: 'p', model: 'm2' },
         trackingDays: 14,
+        showTurns: true,
       },
     });
     assert.equal(saved.settings.autoAsk, 'suggest');
     assert.deepEqual(saved.settings.indexModel, { provider: 'p', model: 'm2' });
     assert.equal(saved.settings.trackingDays, 14);
+    assert.equal(saved.settings.showTurns, true);
     const state = await harness.service.state({ project: harness.project });
     assert.equal(state.settings.trackingDays, 14);
+    assert.equal(state.settings.showTurns, true);
     assert.equal((await harness.service.pipelineFor(harness.project).model()).model, 'm2');
+    const ignored = await harness.service.saveSettings({
+      project: harness.project,
+      settings: { showTurns: 'yes' },
+    });
+    assert.equal(ignored.settings.showTurns, true, 'non-boolean showTurns is ignored');
   } finally {
     await harness.cleanup();
   }
@@ -1481,6 +1527,7 @@ test('public rows cap boundaries but report their total', async () => {
         turn: index + 1,
         atSeq: index,
         label: 'x',
+        time: Date.now() - 3600_000,
       })),
       plan: null,
       permissions: null,
@@ -1489,6 +1536,25 @@ test('public rows cap boundaries but report their total', async () => {
     const publicRow = harness.service.publicRow(row, []);
     assert.equal(publicRow.boundaries.length, 100);
     assert.equal(publicRow.boundaryCount, 150);
+    assert.equal(typeof publicRow.boundaries[0].timeLabel, 'string');
+    assert.ok(publicRow.boundaries[0].timeLabel.length > 0);
+    assert.equal(publicRow.boundaries[0].turn, 51, 'the most recent 100 boundaries are sent');
+    // A missing/zero time must not render “—” as a fake timestamp, and an
+    // empty label falls back to the turn number.
+    const sparse = harness.service.publicRow(
+      {
+        ...row,
+        boundaries: [
+          { turn: 1, atSeq: 1, label: '   ', time: 0 },
+          { turn: 2, atSeq: 2, label: '第二轮', time: undefined },
+        ],
+      },
+      [],
+    );
+    assert.equal(sparse.boundaries[0].label, '第 1 轮');
+    assert.equal(sparse.boundaries[0].timeLabel, '');
+    assert.equal(sparse.boundaries[1].label, '第二轮');
+    assert.equal(sparse.boundaries[1].timeLabel, '');
   } finally {
     await harness.cleanup();
   }
