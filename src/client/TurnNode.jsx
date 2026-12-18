@@ -1,7 +1,7 @@
 import React from 'react';
 
 /** Read-only canvas node for one completed turn of a Session. */
-export function TurnNode({ node, x, y, active, dim, onActivate }) {
+export function TurnNode({ node, active, dim, onActivate }) {
   const label = String(node.label ?? '').trim() || `第 ${node.turn} 轮`;
   const time = String(node.timeLabel ?? '').trim();
   const meta = [`T${node.turn}`, label, time].filter(Boolean).join(' · ');
@@ -13,7 +13,7 @@ export function TurnNode({ node, x, y, active, dim, onActivate }) {
       data-turn={node.turn}
       data-active={active ? 'true' : 'false'}
       data-dim={dim ? 'true' : 'false'}
-      style={{ left: `${x}px`, top: `${y}px`, width: `${node.w}px`, height: `${node.h}px` }}
+      style={{ left: `${node.x}px`, top: `${node.y}px`, width: `${node.w}px`, height: `${node.h}px` }}
       role="button"
       tabIndex={0}
       aria-pressed={active}

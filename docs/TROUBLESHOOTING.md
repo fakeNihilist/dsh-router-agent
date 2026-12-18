@@ -49,6 +49,13 @@
 
 模型目录来自 DSH 0.3.0-rc.3 的可选 `ctx.modelController.catalog()`（`models` Remote 的 Host 服务）。隔离 profile 没有可用模型凭据时目录为空，三个模型下拉会禁用并提示“模型目录不可用，暂时无法切换模型。”；真实 desktop profile 登录/配置 API Key 后会出现模型组，未保存过选择时下拉会预选部署默认模型。只有未挂载 `@deepseek-ai/dsh-api-settings-controller` 的自定义组合才会完全拿不到 `modelController`，此时仍可使用抽取式索引。
 
+模型目录带 `reasoning` 元数据时，模型下拉下方会出现“思考强度”下拉（默认、Off、Low、High、Max 等，取决于模型）；它只在所选模型声明了强度选项时显示。保存后 `reasoningEffort` 会随对应模型写入并用于 RA、索引摘要和新建/分叉会话。
+
+## 会话索引为空或只显示当前工作区
+
+- 设置里的“会话索引”走 `allSessions({ all: true })`。如果 Host 仍在运行旧插件模块，它会忽略 `all` 只返回当前工作区的 `items`。客户端 `collectWorkspaceGroups` 会自动逐个工作区调用旧接口并合成同样的分组，所以无需重启也能看到全部工作区（旧 Host 下读取次数会多一些，Host 重载后自动回到单次请求）。
+- 如果仍然为空或只有报错，确认当前 profile 加载的是本仓库最新构建产物（`npm run build` 更新 `lib/client.js` / `lib/index.js`）。只刷新页面会更新客户端模块，不会重新加载已在运行中的 Host 模块；需要重载/重启插件 Host 才能让服务端的新 `allSessions` 单次聚合立即生效。
+
 ## 上下文占用显示“未知”或与 DSH 不一致
 
 - 卡片与详情的百分比现在与 DSH 对话区 `ContextMeter` 完全同口径：只读 `contextPressure`，`projectedTokens ?? pressureTokens` 除以 `contextWindow` 后四舍五入并封顶 100%。投影缺失或不完整时显示 `—` / 未知，不再用日志里的 `analysis.pressure` 另行估算。

@@ -11,6 +11,9 @@ export function Canvas({
   pendingIds,
   newIds,
   search,
+  showTurns = false,
+  activeTurn = null,
+  onActivateTurn,
   onSelect,
   onOpen,
   onViewportChange,
@@ -20,30 +23,9 @@ export function Canvas({
   const canvasRef = useRef(null);
   const [viewport, setViewport] = useState({ width: 900, height: 700 });
   const [panning, setPanning] = useState(false);
-  const [activeTurnId, setActiveTurnId] = useState(null);
   const viewRef = useRef(view);
   viewRef.current = view;
   const panRef = useRef(null);
-
-  // Polls rebuild the layout object even when no turn changed; keep the
-  // highlight across those rebuilds and clear it only when the selected turn
-  // disappears (showTurns turned off, project switched, boundary dropped, ...).
-  useEffect(() => {
-    setActiveTurnId((current) =>
-      current && !layout.nodes.some((node) => node.kind === 'turn' && node.id === current)
-        ? null
-        : current,
-    );
-  }, [layout]);
-
-  useEffect(() => {
-    if (!activeTurnId) return undefined;
-    const onKeyDown = (event) => {
-      if (event.key === 'Escape') setActiveTurnId(null);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTurnId]);
 
   useEffect(() => {
     const element = canvasRef.current;
@@ -91,6 +73,7 @@ export function Canvas({
         startY: event.clientY,
         viewX: viewRef.current.x,
         viewY: viewRef.current.y,
+        moved: false,
       };
       setPanning(true);
       event.currentTarget.setPointerCapture?.(event.pointerId);
@@ -101,6 +84,10 @@ export function Canvas({
   const onPointerMove = useCallback((event) => {
     const pan = panRef.current;
     if (!pan || pan.pointerId !== event.pointerId) return;
+    if (!pan.moved) {
+      if (Math.hypot(event.clientX - pan.startX, event.clientY - pan.startY) <= 4) return;
+      pan.moved = true;
+    }
     setView({
       x: pan.viewX + event.clientX - pan.startX,
       y: pan.viewY + event.clientY - pan.startY,
@@ -108,26 +95,36 @@ export function Canvas({
     });
   }, [setView]);
 
-  const endPan = useCallback(() => {
+  const endPan = useCallback((event) => {
+    const pan = panRef.current;
     panRef.current = null;
     setPanning(false);
-  }, []);
+    // A click (not a pan drag) on empty canvas clears the current selection.
+    if (event?.type === 'pointerup' && pan && pan.pointerId === event.pointerId && !pan.moved) {
+      onSelect?.(null);
+    }
+  }, [onSelect]);
 
   const query = String(search ?? '').trim().toLowerCase();
-  const byNodeId = new Map(layout.nodes.map((node) => [node.id, node]));
-  // Search targets Sessions; a Session match also keeps its turn band bright.
-  // A turn label match keeps that turn (and its edge) while the Session stays
-  // dimmed. Enter in the header locates either the Session or the matched turn.
-  const matchesQuery = (node) => {
-    if (!query) return false;
-    if (node?.kind === 'turn') {
-      if (String(node.label ?? '').toLowerCase().includes(query)) return true;
-      const session = byNodeId.get(node.sessionId);
-      return String(session?.title ?? '').toLowerCase().includes(query);
-    }
-    return String(node?.title ?? '').toLowerCase().includes(query);
+  // Title hits always match; while turns are shown, a boundary label hit keeps
+  // its owning Session and its whole turn chain bright too.
+  const sessionMatches = (node) => {
+    if (String(node?.title ?? '').toLowerCase().includes(query)) return true;
+    if (!showTurns) return false;
+    return (node?.boundaries ?? []).some((boundary) =>
+      String(boundary?.label ?? '').toLowerCase().includes(query),
+    );
   };
-  const dimmed = (node) => !!query && !matchesQuery(node);
+  const dimmed = (node) => {
+    if (!query) return false;
+    if ((node.kind ?? 'session') === 'turn') {
+      const owner = layout.nodes.find(
+        (row) => (row.kind ?? 'session') === 'session' && row.sessionId === node.sessionId,
+      );
+      return !owner || !sessionMatches(owner);
+    }
+    return !sessionMatches(node);
+  };
 
   return (
     <div
@@ -156,25 +153,30 @@ export function Canvas({
           {layout.edges.map((edge) => (
             <path
               key={`${edge.from}-${edge.to}`}
-              className="dra-edge"
+              className={`dra-edge${edge.straight ? ' dra-edge-straight' : ''}`}
+              data-kind={edge.kind ?? 'session'}
+              data-straight={edge.straight ? 'true' : undefined}
               d={edgePath(edge, layout.mode)}
-              data-dim={dimmed(byNodeId.get(edge.from)) || dimmed(byNodeId.get(edge.to)) ? 'true' : 'false'}
-              data-turn-edge={byNodeId.get(edge.to)?.kind === 'turn' ? 'true' : undefined}
+              data-dim={dimmed(layout.nodes.find((node) => node.id === edge.from)) || dimmed(layout.nodes.find((node) => node.id === edge.to)) ? 'true' : 'false'}
             />
           ))}
         </svg>
-        {layout.nodes.map((node) =>
-          node.kind === 'turn' ? (
-            <TurnNode
-              key={node.id}
-              node={node}
-              x={node.x}
-              y={node.y}
-              active={activeTurnId === node.id}
-              dim={dimmed(node)}
-              onActivate={() => setActiveTurnId((current) => (current === node.id ? null : node.id))}
-            />
-          ) : (
+        {layout.nodes.map((node) => {
+          if (node.kind === 'turn') {
+            const active =
+              activeTurn?.sessionId === node.sessionId &&
+              Number(activeTurn?.turn) === Number(node.turn);
+            return (
+              <TurnNode
+                key={node.id}
+                node={node}
+                active={active}
+                dim={dimmed(node)}
+                onActivate={() => onActivateTurn?.(node.sessionId, Number(node.turn))}
+              />
+            );
+          }
+          return (
             <NodeCard
               key={node.sessionId}
               node={node}
@@ -187,8 +189,8 @@ export function Canvas({
               onSelect={onSelect}
               onOpen={onOpen}
             />
-          ),
-        )}
+          );
+        })}
       </div>
       <div className="dra-zoom">
         <button

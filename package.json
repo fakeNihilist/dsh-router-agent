@@ -1,7 +1,7 @@
 {
   "name": "dsh-router-agent",
-  "version": "0.2.0",
-  "description": "Project-level Router Agent for DeepSeek Harness: route a task to an existing session, fork at a turn boundary, or start a clean session.",
+  "version": "0.3.0",
+  "description": "为 DeepSeek Harness 提供的项目级路由代理：将任务路由到已有会话、在轮次边界分叉，或开启一个全新会话。",
   "type": "module",
   "main": "src/host/index.js",
   "exports": {
@@ -9,13 +9,15 @@
     "./router-tools": "./src/router-tools.js",
     "./client": "./lib/client.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json"
   },
   "files": [
     "src/",
     "lib/client.js",
     "tools/",
     "cordis.patch.yml",
+    "locale/*.json",
     "README.md",
     "CHANGELOG.md",
     "STATUS.md",

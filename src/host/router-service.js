@@ -351,19 +351,90 @@ export class RouterService {
   }
 
   /**
+   * Every real Session grouped by its workspace (represented by the Session
+   * cwd), with the same tracked/untracked semantics as `collect()` but
+   * without loading every project's briefs or scheduling background work.
+   * Settings uses this to manage tracking across all workspaces at once.
+   */
+  async allSessionGroups() {
+    if (!this.probe.sessionController.list) return [];
+    const summaries = await this.reader.summaries();
+    const projects = await this.listProjects(summaries);
+    // Tracking, restore and settings can change these files immediately; the
+    // cross-workspace view must not show a stale checkbox after an apply.
+    const metas = await this.projectSidecars(summaries, true);
+    const groups = [];
+    for (const projectRow of projects) {
+      const project = projectRow.project;
+      const meta = metas.get(resolve(project).toLowerCase()) ?? {
+        raSessionId: null,
+        trackingDays: this.config.firstRunDays,
+        stopped: {},
+        pinned: {},
+        titles: {},
+      };
+      const cutoff = Date.now() - (Number(meta.trackingDays) || this.config.firstRunDays) * DAY;
+      const sessions = [];
+      for (const summary of summaries) {
+        if (!sameProject(summary.cwd, project)) continue;
+        if (summary.origin === 'subagent') continue;
+        if (this.isRouterSummary(summary, meta)) continue;
+        if (await this.isBlank(summary)) continue;
+        const stopped = !!meta.stopped?.[summary.sessionId];
+        const pinned = !!meta.pinned?.[summary.sessionId];
+        const fresh = Number(summary.updatedAt) >= cutoff;
+        const tracked = !stopped && (fresh || pinned);
+        let title = meta.titles?.[summary.sessionId]?.title
+          ?? summary.projections?.values?.title
+          ?? null;
+        if (!title) {
+          try {
+            const record = await this.reader.read(summary.sessionId, summary.updatedAt);
+            title = record.analysis.title;
+          } catch {
+            // Keep the fallback title for an unreadable log.
+          }
+        }
+        const updatedAt = Number(summary.updatedAt) || 0;
+        sessions.push({
+          sessionId: summary.sessionId,
+          title: title ?? '未命名会话',
+          tracked,
+          reason: tracked ? null : stopped ? 'stopped' : 'older',
+          lastActiveAt: updatedAt,
+          lastActiveLabel: SessionReader.label(updatedAt),
+          running: !!summary.running,
+          parentSessionId: summary.parentSessionId ?? null,
+        });
+      }
+      if (sessions.length === 0) continue;
+      sessions.sort((a, b) => b.lastActiveAt - a.lastActiveAt);
+      groups.push({
+        project,
+        name: projectRow.name,
+        tracked: sessions.filter((item) => item.tracked).length,
+        total: sessions.length,
+        lastActiveAt: projectRow.lastActiveAt,
+        sessions,
+      });
+    }
+    return groups;
+  }
+
+  /**
    * Read the per-project sidecar facts the project list needs.
    *
    * Cold summaries may omit `agentPreset`, so the sidecar is the reliable way
    * to keep the Router session out of project counts and to know each
    * project's tracking window without collecting every project's full tree.
    */
-  async projectSidecars(summaries) {
+  async projectSidecars(summaries, fresh = false) {
     const out = new Map();
     const cwds = [...new Set(summaries.map((summary) => summary.cwd).filter(Boolean))];
     for (const cwd of cwds) {
       const key = resolve(cwd).toLowerCase();
       const cached = this.raIdCache.get(key);
-      if (cached && Date.now() - cached.at < 5000) {
+      if (!fresh && cached && Date.now() - cached.at < 5000) {
         out.set(key, cached.meta);
         continue;
       }
@@ -374,6 +445,7 @@ export class RouterService {
         trackingDays: Number.isFinite(days) && days > 0 ? days : this.config.firstRunDays,
         stopped: state?.stopped ?? {},
         pinned: state?.pinned ?? {},
+        titles: state?.titles ?? {},
       };
       this.raIdCache.set(key, { at: Date.now(), meta });
       out.set(key, meta);
@@ -706,7 +778,24 @@ export class RouterService {
             groups: models.groups.map((group) => ({
               id: group.id,
               name: group.name,
-              models: group.models.map((model) => ({ id: model.id, name: model.name })),
+              models: group.models.map((model) => ({
+                id: model.id,
+                name: model.name,
+                ...(model.reasoning
+                  ? {
+                      reasoning: {
+                        efforts: (model.reasoning.efforts ?? []).map((effort) => ({
+                          id: effort.id,
+                          name: effort.name,
+                          ...(effort.description ? { description: effort.description } : {}),
+                        })),
+                        ...(model.reasoning.defaultEffort !== undefined
+                          ? { defaultEffort: model.reasoning.defaultEffort }
+                          : {}),
+                      },
+                    }
+                  : {}),
+              })),
             })),
           }
         : null,
@@ -820,7 +909,7 @@ export class RouterService {
     const selection = state.settings?.raModel;
     if (selection?.provider && selection?.model) {
       try {
-        agent.model.select({ provider: selection.provider, model: selection.model });
+        agent.model.select(selectionOf(selection));
       } catch {
         // The RA keeps the deployment default; the settings modal shows the
         // selected value and the next request reports an unavailable model.
@@ -1900,7 +1989,7 @@ export class RouterService {
   async selectSessionModel(sessionId, selection) {
     if (!selection?.provider || !selection?.model) return;
     const agent = await this.resolveAgent(sessionId);
-    agent.model.select({ provider: selection.provider, model: selection.model });
+    agent.model.select(selectionOf(selection));
   }
 
   async renameSession(store, sessionId, title) {
@@ -1967,8 +2056,15 @@ export class RouterService {
     return { ok: true, items: untracked, history: await store.history(20) };
   }
 
-  /** Every real Session in the project, with its current tracking state. */
-  async allSessions({ project }) {
+  /**
+   * Every real Session in the project, with its current tracking state.
+   * Passing `all: true` returns workspace groups for every project instead;
+   * the settings dialog uses that view to manage tracking across workspaces.
+   */
+  async allSessions({ project, all } = {}) {
+    if (all === true) {
+      return { ok: true, groups: await this.allSessionGroups() };
+    }
     const { allSessions } = await this.collect(project);
     return { ok: true, items: allSessions };
   }
@@ -2094,7 +2190,7 @@ export class RouterService {
           const catalog = await this.modelCatalog();
           if (catalog?.default?.provider && catalog?.default?.model) {
             try {
-              agent.model.select({ provider: catalog.default.provider, model: catalog.default.model });
+              agent.model.select(selectionOf(catalog.default));
             } catch {
               // The catalog default is advisory; the next request reports an
               // unavailable route.
@@ -2277,7 +2373,20 @@ function validModel(value) {
   return {
     provider: value.provider,
     model: value.model,
-    ...(typeof value.reasoningEffort === 'string' ? { reasoningEffort: value.reasoningEffort } : {}),
+    ...(typeof value.reasoningEffort === 'string' && value.reasoningEffort
+      ? { reasoningEffort: value.reasoningEffort }
+      : {}),
+  };
+}
+
+/** The Agent model-selection payload: route plus optional explicit effort. */
+function selectionOf(selection) {
+  return {
+    provider: selection.provider,
+    model: selection.model,
+    ...(typeof selection.reasoningEffort === 'string' && selection.reasoningEffort
+      ? { reasoningEffort: selection.reasoningEffort }
+      : {}),
   };
 }
 

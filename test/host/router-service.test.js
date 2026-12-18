@@ -115,6 +115,7 @@ async function createHarness() {
   };
 
   const projections = new Map();
+  const modelSelections = [];
   const projectionFor = (id) => {
     if (!projections.has(id)) {
       projections.set(id, {
@@ -134,7 +135,11 @@ async function createHarness() {
       id,
       status: 'idle',
       session: { header: record?.session ?? { id, cwd: project }, append() {} },
-      model: { select() {} },
+      model: {
+        select(selection) {
+          modelSelections.push({ sessionId: id, ...selection });
+        },
+      },
     };
     live.set(id, agent);
     return agent;
@@ -161,9 +166,27 @@ async function createHarness() {
     modelController: {
       async catalog() {
         return {
-          default: { provider: 'p', model: 'm' },
+          default: { provider: 'p', model: 'm', reasoningEffort: 'high' },
           routableProviders: ['p'],
-          groups: [{ id: 'p', name: 'Provider', models: [{ id: 'm', name: 'Model' }, { id: 'm2', name: 'Model 2' }] }],
+          groups: [{
+            id: 'p',
+            name: 'Provider',
+            models: [
+              {
+                id: 'm',
+                name: 'Model',
+                reasoning: {
+                  efforts: [
+                    { id: 'low', name: 'Low' },
+                    { id: 'high', name: 'High' },
+                    { id: 'max', name: 'Max' },
+                  ],
+                  defaultEffort: 'high',
+                },
+              },
+              { id: 'm2', name: 'Model 2' },
+            ],
+          }],
           failures: [],
         };
       },
@@ -305,6 +328,7 @@ async function createHarness() {
     forks,
     commands,
     permissionSets,
+    modelSelections,
     service,
     ctx,
     addSession,
@@ -730,6 +754,60 @@ test('settings persist auto-ask, index model and the tracking window', async () 
   }
 });
 
+test('model catalog exposes reasoning efforts and selected efforts reach every model route', async () => {
+  const harness = await createHarness();
+  try {
+    await harness.waitComplete();
+    const initial = await harness.service.state({ project: harness.project });
+    assert.equal(initial.models.default.reasoningEffort, 'high');
+    const first = initial.models.groups[0].models[0];
+    assert.deepEqual(first.reasoning.efforts.map((effort) => effort.id), ['low', 'high', 'max']);
+    assert.equal(first.reasoning.defaultEffort, 'high');
+    assert.equal(initial.models.groups[0].models[1].reasoning, undefined);
+
+    const saved = await harness.service.saveSettings({
+      project: harness.project,
+      settings: {
+        raModel: { provider: 'p', model: 'm2', reasoningEffort: 'max' },
+        indexModel: { provider: 'p', model: 'm', reasoningEffort: 'low' },
+        defaultSessionModel: { provider: 'p', model: 'm', reasoningEffort: 'max' },
+      },
+    });
+    assert.equal(saved.settings.raModel.reasoningEffort, 'max');
+    assert.equal(saved.settings.indexModel.reasoningEffort, 'low');
+    assert.equal(saved.settings.defaultSessionModel.reasoningEffort, 'max');
+    const pipelineModel = await harness.service.pipelineFor(harness.project).model();
+    assert.deepEqual(pipelineModel, { provider: 'p', model: 'm', reasoningEffort: 'low' });
+
+    const ra = await harness.service.ensureRA(harness.project);
+    assert.deepEqual(
+      harness.modelSelections.find((selection) => selection.sessionId === ra.sessionId),
+      { sessionId: ra.sessionId, provider: 'p', model: 'm2', reasoningEffort: 'max' },
+      'creating the Router session applies the configured effort',
+    );
+
+    harness.modelSelections.length = 0;
+    await harness.service.selectSessionModel('p', saved.settings.defaultSessionModel);
+    assert.deepEqual(harness.modelSelections.at(-1), {
+      sessionId: 'p',
+      provider: 'p',
+      model: 'm',
+      reasoningEffort: 'max',
+    });
+
+    // Clearing the override selects the deployment default, including its effort.
+    await harness.service.saveSettings({ project: harness.project, settings: { raModel: null } });
+    assert.deepEqual(harness.modelSelections.at(-1), {
+      sessionId: ra.sessionId,
+      provider: 'p',
+      model: 'm',
+      reasoningEffort: 'high',
+    });
+  } finally {
+    await harness.cleanup();
+  }
+});
+
 test('target changed after the proposal blocks confirmation', async () => {
   const harness = await createHarness();
   try {
@@ -1007,6 +1085,42 @@ test('allSessions lists tracked and untracked rows; tracking applies both direct
     assert.ok(legacy.items.some((item) => item.sessionId === 'other'));
   } finally {
     await harness.cleanup();
+  }
+});
+
+test('allSessions(all) groups sessions by workspace and tracking works across workspaces', async () => {
+  const harness = await createHarness();
+  const other = await mkdtemp(join(tmpdir(), 'dsh-ra-other-'));
+  try {
+    harness.addSession('elsewhere', { title: '另一个项目', turns: 1, cwd: other });
+    const { groups } = await harness.service.allSessions({ all: true });
+    const here = groups.find((group) => group.project === harness.project);
+    const away = groups.find((group) => group.project === other);
+    assert.ok(here && away, 'both workspaces are grouped');
+    assert.deepEqual(here.sessions.map((item) => item.sessionId).sort(), ['c', 'old', 'other', 'p']);
+    assert.equal(here.total, 4);
+    assert.equal(here.tracked, 2);
+    assert.equal(away.total, 1);
+    assert.equal(away.tracked, 1);
+    assert.equal(away.sessions[0].sessionId, 'elsewhere');
+    assert.equal(away.sessions[0].title, '另一个项目');
+    assert.equal(away.sessions[0].tracked, true);
+
+    // The dialog can turn tracking on in one workspace and off in another.
+    await harness.service.tracking({ project: harness.project, track: ['old'], untrack: [] });
+    await harness.service.tracking({ project: other, track: [], untrack: ['elsewhere'] });
+    const after = (await harness.service.allSessions({ all: true })).groups;
+    assert.equal(
+      after.find((group) => group.project === harness.project).sessions.find((item) => item.sessionId === 'old').tracked,
+      true,
+    );
+    const awayAfter = after.find((group) => group.project === other);
+    assert.equal(awayAfter.tracked, 0);
+    assert.equal(awayAfter.sessions[0].tracked, false);
+    assert.equal(awayAfter.sessions[0].reason, 'stopped');
+  } finally {
+    await harness.cleanup();
+    await rm(other, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 

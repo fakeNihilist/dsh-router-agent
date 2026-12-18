@@ -8,7 +8,7 @@
 
 ### `GET /api/router/state?project=<cwd>`
 
-返回面板的唯一读模型。`project` 决定画布和“全部会话”列表读取哪个项目；省略时选择最近活跃的项目。
+返回面板的唯一读模型。`project` 决定画布和 `state.allSessions` 读取哪个项目；省略时选择最近活跃的项目。Router 设置里的“会话索引”另用 `allSessions({all:true})` 获取所有工作区的分组（见下）。
 
 ```json
 {
@@ -57,7 +57,13 @@
     "showTurns": false,
     "composer": { "mode": "standard", "permissions": "workspace-write", "auto": false }
   },
-  "models": { "default": { "provider": "deepseek-official", "model": "deepseek-flash" }, "groups": [] },
+  "models": {
+    "default": { "provider": "deepseek-official", "model": "deepseek-flash", "reasoningEffort": "max" },
+    "groups": [{ "id": "deepseek-official", "name": "DeepSeek API", "models": [
+      { "id": "deepseek-flash", "name": "DeepSeek-V41-Flash",
+        "reasoning": { "efforts": [{ "id": "low", "name": "Low" }, { "id": "max", "name": "Max" }], "defaultEffort": "high" } }
+    ] }]
+  },
   "onboarding": { "status": "complete", "total": 13, "done": 13, "current": null, "failed": [] },
   "ra": { "sessionId": "session-...", "running": false, "task": null },
   "pending": [],
@@ -65,12 +71,13 @@
 }
 ```
 
-- 树和“全部会话”列表始终只读取 `selectedProject` 的 cwd；`state()` 传入的全局摘要会先按项目过滤，不会跨项目泄漏。切换 `project` 会重建这两部分。
+- 树和 `state.allSessions` 始终只读取 `selectedProject` 的 cwd；`state()` 传入的全局摘要会先按项目过滤，不会跨项目泄漏。切换 `project` 会重建树、未跟踪列表与当前项目会话列表；设置里的“会话索引”通过 `allSessions({all:true})` 按工作区列出全部项目。
 - `allSessions` 是当前项目的全部真实会话（排除 Router 会话、subagent 与空白 starter 会话）；`tracked` 表示当前是否纳入索引，`reason` 为未纳入时的原因：`stopped | older`。`untracked` 是它的兼容子集。
+- `models.groups[].models[].reasoning` 是 DSH 模型目录透传的可选思考强度元数据：`efforts[{id,name,description?}]`、`defaultEffort`；不支持 reasoning 的模型没有该字段。`models.default.reasoningEffort` 是部署默认强度，缺省时回退到所选模型的 `defaultEffort`。
 - 根/兄弟顺序由客户端用 `lastActiveAt` 计算；`edges` 是 sidecar 解析后的父子关系。
 - `context` 与 DSH 对话区的上下文指针同一口径：只读取 `contextPressure`，`usedTokens = projectedTokens ?? pressureTokens`，`limitTokens = contextWindow`，`percent = min(100, round(used / window × 100))`。`context.source` 正常为 `projection`；投影或任一字段缺失时为 `unknown`（`usedTokens` / `limitTokens` / `percent` 均为 `null`），不再用日志里的 `assistant/message.usage` 或 `request/context` 另算一个可能不一致的数字。
 - `lastActiveAt` 优先取日志末尾事件时间（不是最后一次用户提问时间）。
-- `boundaries` 最多下发最近 100 条；`boundaryCount` 是完整边界数（分叉选择/校验仍可在服务端使用完整列表）。每项含 `turn / atSeq / label / timeLabel`：`turn` 来自 `turn/end`，空 label 回退为 `第 N 轮`；`timeLabel` 用 Host 本地时间（今天 `HH:mm`、昨天 `昨天`、更早 `M/D`），时间缺失或为 0 时为空字符串（客户端不渲染时间）。画布对空 label、非正整数/重复 turn 还会再做一次回退、去重和排序。
+- `boundaries` 最多下发最近 100 条；`boundaryCount` 是完整边界数（分叉选择/校验仍可在服务端使用完整列表）。每项含 `turn / atSeq / label / timeLabel`：`turn` 来自 `turn/end`，空 label 回退为 `第 N 轮`；`timeLabel` 用 Host 本地时间（今天 `HH:mm`、昨天 `昨天`、更早 `M/D`），时间缺失或为 0 时为空字符串（客户端不渲染时间）。`showTurns` 开启时客户端对空 label、非正整数/重复 turn 还会再做一次回退、去重和排序，并为每个会话绘制一条只读 turn 直线链（轮次节点在纵向布局位于会话下方、横向位于右侧，不换行、不分叉；链边为 `kind:'turn'` 的直线段）；关闭时不渲染轮次节点。
 - 树行**不包含** brief 的 `overview`，详情里也不渲染概览。
 - `projects[].sessions` 是项目全部可跟踪会话数，`tracked` 是当前跟踪窗口内（或已固定）的数量；项目下拉同时显示两者。`tracked` 只从各项目 sidecar 的 `trackingDays/stopped/pinned` 计算，不会为了计数读取全部项目树。
 - `onboarding.status` 为 `awaiting | running | complete | skipped | failed`。`awaiting` 表示等待用户确认索引；Host 不会自动调用模型。`skipped` 表示用户选择稍后，此时仍可路由。
@@ -256,7 +263,7 @@ content-type: application/json
 }
 ```
 
-布局只接受 `vertical | horizontal`；模型只接受 `{provider, model, reasoningEffort?}`；`autoAsk` 只接受 `keep | suggest | decide`；`trackingDays` 接受 1–365 的整数；`showTurns` 只接受布尔值（默认 `false`，按项目持久化），控制画布是否展示已完成轮次的只读节点：每个会话最多最近 100 轮，在会话下方（横向排列时在右侧）按有界网格带排列（纵向最多 8 列、横向最多 12 行），点击仅高亮该轮、跨状态轮询保留，Escape/再点取消；不改变选中会话或打开详情。开启后首屏适配最低缩放到 28%，并按可用宽度自动减少纳入适配的根子树。字段缺省表示“保持不变”，显式 `null` 表示清空并跟随部署默认；只改 `raModel` 不会重置 `layout`。`raModel` 只作用于 Router 对话；`indexModel` 只作用于 brief 构建/刷新（为空时跟随模型目录默认，目录来自可选的 `ctx.modelController.catalog()`）。保存 `raModel` 后如果 RA 会话 live，立即 `agent.model.select`；清空时尝试选择模型目录默认。保存 `trackingDays` 会同步旧的 `state.tracking.days` 并清空项目列表缓存。
+布局只接受 `vertical | horizontal`；模型只接受 `{provider, model, reasoningEffort?}`；`autoAsk` 只接受 `keep | suggest | decide`；`trackingDays` 接受 1–365 的整数；`showTurns` 只接受布尔值（默认 `false`，按项目持久化），控制画布是否立即为**每个会话**绘制已完成轮次的只读节点直线链（无需选中）：纵向布局在会话下方、横向在右侧，按轮次升序单列/单行排布，链内每段都是 `kind:'turn'`、`straight:true` 的直线边，不换行不分叉；子会话排在父会话轮次链之后，父子会话树边保持曲线；最多最近 100 轮；开启/关闭开关会重新适配视图；点击轮次仅高亮该轮（跨状态轮询保留，再点/Escape 取消），不改变选中会话、不打开详情；搜索命中轮次时所属会话与其整条链保持亮起，Enter 选中所属会话并居中该轮。字段缺省表示“保持不变”，显式 `null` 表示清空并跟随部署默认；只改 `raModel` 不会重置 `layout`。`raModel` 只作用于 Router 对话；`indexModel` 只作用于 brief 构建/刷新（为空时跟随模型目录默认，目录来自可选的 `ctx.modelController.catalog()`）。`reasoningEffort` 会传递到 RA 的 `agent.model.select`（保存/新建 RA/清空回目录默认）、新建与分叉的 `selectSessionModel`、索引摘要的 `llm.stream`。保存 `trackingDays` 会同步旧的 `state.tracking.days` 并清空项目列表缓存。
 
 ### `rename`
 
@@ -270,6 +277,7 @@ content-type: application/json
 
 ```json
 { "op": "allSessions", "project": "..." }
+{ "op": "allSessions", "project": "...", "all": true }
 { "op": "tracking", "project": "...", "track": ["session-old"], "untrack": ["session-x"] }
 { "op": "untracked", "project": "..." }
 { "op": "history", "project": "...", "limit": 50 }
@@ -277,9 +285,9 @@ content-type: application/json
 { "op": "refresh", "project": "..." }
 ```
 
-- `allSessions`：`{ ok, items }`，列出当前项目全部真实会话及其 `tracked` 状态，供“全部会话”弹窗使用。
-- `tracking`：批量应用勾选结果。`track` 清除手动停止并写 `pinned`；`untrack` 删除 `pinned` 并写 `stopped`（来自树行的 `parentSessionId` 一并记录）。未知 id 返回 `404 session-not-found`；取消一个不在跟踪范围内的会话返回 `400 session-not-tracked`。成功后返回完整 state。
-- `untracked`：`{ ok, items }`，reason 为 `stopped | older`（兼容旧调用方；UI 已改用 `allSessions`）。
+- `allSessions`：不带 `all` 时返回 `{ ok, items }`，列出当前项目全部真实会话及其 `tracked` 状态（兼容旧调用）。`all: true` 时返回 `{ ok, groups }`：每个工作区一组 `{ project, name, tracked, total, lastActiveAt, sessions }`，`sessions` 项含 `sessionId / title / tracked / reason / lastActiveAt / lastActiveLabel / running / parentSessionId`；分组按最近活跃排序，供 Router 设置 → 会话索引使用。`project` 仍须是当前有效项目（用于鉴权/解析），聚合本身不局限于它；不加载各项目 brief，也不触发后台索引。旧 Host 未识别 `all` 时仍返回 `{ items }`（仅当前项目）；客户端用 `collectWorkspaceGroups` 逐个调用旧接口并合成同样的 `groups`，避免空列表。
+- `tracking`：批量应用勾选结果。`project` 指定要操作的工作区；设置页可对多个工作区分别提交。`track` 清除手动停止并写 `pinned`；`untrack` 删除 `pinned` 并写 `stopped`（来自树行的 `parentSessionId` 一并记录）。未知 id 返回 `404 session-not-found`；取消一个不在跟踪范围内的会话返回 `400 session-not-tracked`。成功后返回完整 state。
+- `untracked`：`{ ok, items }`，reason 为 `stopped | older`（兼容旧调用方；UI 使用 `allSessions({all:true})`）。
 - `history`：`{ ok, items }`，最新在前。
 - `onboarding`：`start` 启动或续跑首次索引（已完成的 brief 会跳过）；`skip` 写 `status: skipped`，仍允许路由；`retry` 重新启动 dirty/failed 项。`reset` 仅在 `config.dev` 下可用，把状态置回 `awaiting` 供验收测试使用。
 - `refresh`：返回完整 state。
@@ -403,7 +411,7 @@ content-type: application/json
 
 ### `ra_tree`
 
-参数：`{ includeStopped?: boolean }`。返回项目、跟踪会话（id/title/lastActive/turns/running/contextPercent/boundaries/boundaryCount）；`includeStopped` 只额外返回 `stoppedCount`，停止的会话不可路由，需先在 UI 的“全部会话”里重新勾选。每个会话最多返回最近 30 个边界，`boundaryCount` 是完整数量。
+参数：`{ includeStopped?: boolean }`。返回项目、跟踪会话（id/title/lastActive/turns/running/contextPercent/boundaries/boundaryCount）；`includeStopped` 只额外返回 `stoppedCount`，停止的会话不可路由，需先在 Router 设置的“会话索引”里重新勾选。每个会话最多返回最近 30 个边界，`boundaryCount` 是完整数量。
 
 ### `ra_brief`
 

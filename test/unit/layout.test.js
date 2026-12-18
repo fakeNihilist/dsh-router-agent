@@ -1,6 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildLayout, edgePath, fitSelection, NODE_H, NODE_W, TURN_H, TURN_W } from '../../src/client/layout.js';
+import {
+  buildLayout,
+  edgePath,
+  fitSelection,
+  NODE_H,
+  NODE_W,
+  TURN_CHAIN_GAP,
+  TURN_GAP_X,
+  TURN_GAP_Y,
+  TURN_H,
+  TURN_W,
+} from '../../src/client/layout.js';
 
 const rows = [
   { sessionId: 'a', title: 'A', lastActiveAt: 10, parentSessionId: null, boundaries: [] },
@@ -95,237 +106,160 @@ test('empty layout is safe', () => {
   assert.deepEqual(fitSelection(layout, { width: 800, height: 600 }), { x: 0, y: 0, z: 1 });
 });
 
-test('showTurns adds read-only turn nodes in a band under each session, off by default', () => {
-  const withBounds = [
-    {
-      sessionId: 'a',
-      title: 'A',
-      lastActiveAt: 10,
-      parentSessionId: null,
-      boundaries: [
-        { turn: 1, atSeq: 5, label: '第一轮', timeLabel: '10:00' },
-        { turn: 2, atSeq: 9, label: '第二轮', timeLabel: '10:05' },
-      ],
-    },
-    { sessionId: 'a1', title: 'A1', lastActiveAt: 20, parentSessionId: 'a', boundaries: [] },
-  ];
-  const off = buildLayout(withBounds, 'vertical');
-  assert.equal(off.nodes.length, 2);
-  assert.ok(off.nodes.every((node) => node.kind === 'session'));
-  assert.equal(off.nodes.filter((node) => node.kind === 'turn').length, 0);
-  assert.equal(off.edges.length, 1);
+const turnRows = [
+  {
+    sessionId: 'a',
+    title: 'A',
+    lastActiveAt: 10,
+    parentSessionId: null,
+    boundaries: [
+      { turn: 3, atSeq: 30, label: '第三', timeLabel: '10:03' },
+      { turn: 1, atSeq: 10, label: '第一', timeLabel: '10:01' },
+      { turn: 1, atSeq: 11, label: '新一', timeLabel: '10:11' },
+      { turn: 2, atSeq: 20, label: '  ', timeLabel: '' },
+      { turn: 'bad' },
+    ],
+  },
+  {
+    sessionId: 'a1',
+    title: 'A1',
+    lastActiveAt: 30,
+    parentSessionId: 'a',
+    boundaries: [{ turn: 1, atSeq: 31, label: '子会话一轮', timeLabel: '11:00' }],
+  },
+  {
+    sessionId: 'b',
+    title: 'B',
+    lastActiveAt: 20,
+    parentSessionId: null,
+    boundaries: [
+      { turn: 1, atSeq: 40, label: 'B1', timeLabel: '11:10' },
+      { turn: 2, atSeq: 50, label: 'B2', timeLabel: '11:20' },
+    ],
+  },
+];
 
-  const on = buildLayout(withBounds, 'vertical', { showTurns: true });
-  assert.equal(on.nodes.length, 4);
-  const turns = on.nodes.filter((node) => node.kind === 'turn');
-  assert.equal(turns.length, 2);
-  assert.deepEqual(turns.map((node) => node.turn), [1, 2]);
-  assert.equal(turns[0].sessionId, 'a');
-  assert.equal(turns[0].w, TURN_W);
-  assert.equal(turns[0].h, TURN_H);
-  assert.equal(turns[0].timeLabel, '10:00');
-  assert.deepEqual([...new Set(on.nodes.map((node) => node.id))], on.nodes.map((node) => node.id));
-  const turnEdges = on.edges.filter((edge) => edge.toKind === 'turn');
-  assert.equal(turnEdges.length, 2);
-  assert.ok(turnEdges.every((edge) => edge.from === 'a'));
-  assert.ok(on.edges.some((edge) => edge.from === 'a' && edge.to === 'a1'));
-  const session = on.nodes.find((node) => node.id === 'a');
-  const a1 = on.nodes.find((node) => node.id === 'a1');
-  const t1 = on.nodes.find((node) => node.kind === 'turn' && node.turn === 1);
-  const t2 = on.nodes.find((node) => node.kind === 'turn' && node.turn === 2);
-  // Two turns form one row directly below the session; the fork child starts
-  // below the whole band, not beside it.
-  assert.ok(t1.y >= session.y + NODE_H);
-  assert.equal(t1.y, t2.y);
-  assert.ok(t1.x + TURN_W <= t2.x);
-  assert.ok(t1.y + TURN_H < a1.y);
-  assert.ok(a1.x >= session.x);
-});
+const turnsOf = (layout, sessionId) =>
+  layout.nodes
+    .filter((node) => node.kind === 'turn' && node.sessionId === sessionId)
+    .sort((left, right) => left.turn - right.turn);
 
-test('showTurns in horizontal mode puts the band right of the session and forks after it', () => {
-  const rows = [
-    {
-      sessionId: 'a',
-      title: 'A',
-      lastActiveAt: 10,
-      parentSessionId: null,
-      boundaries: [
-        { turn: 1, atSeq: 5, label: '第一轮', timeLabel: '10:00' },
-        { turn: 2, atSeq: 9, label: '第二轮', timeLabel: '10:05' },
-      ],
-    },
-    { sessionId: 'a1', title: 'A1', lastActiveAt: 20, parentSessionId: 'a', boundaries: [] },
-  ];
-  const layout = buildLayout(rows, 'horizontal', { showTurns: true });
+test('showTurns draws a straight vertical turn chain under every Session, not just a selected one', () => {
+  const layout = buildLayout(turnRows, 'vertical', { showTurns: true });
+  assert.equal(layout.nodes.some((node) => node.kind === 'timeline'), false, 'the old selected-only timeline panel is gone');
+  assert.equal(layout.nodes.filter((node) => node.kind === 'session').length, 3);
+  assert.equal(layout.nodes.filter((node) => node.kind === 'turn').length, 6, 'all Sessions get their own turn chain');
+  assert.equal(layout.showTurns, true);
+
   const session = layout.nodes.find((node) => node.id === 'a');
-  const a1 = layout.nodes.find((node) => node.id === 'a1');
-  const turns = layout.nodes.filter((node) => node.kind === 'turn');
-  assert.ok(turns.every((node) => node.x >= session.x + NODE_W));
-  assert.ok(turns.every((node) => node.x + TURN_W < a1.x));
-  // Horizontal mode fills columns top → bottom.
-  assert.equal(turns[0].x, turns[1].x);
-  assert.ok(turns[1].y > turns[0].y);
+  const turns = turnsOf(layout, 'a');
+  assert.deepEqual(turns.map((turn) => turn.turn), [1, 2, 3]);
+  assert.deepEqual(turns.map((turn) => turn.id), ['turn:a:1', 'turn:a:2', 'turn:a:3']);
+  assert.equal(turns[0].label, '新一', 'the later duplicate boundary wins');
+  assert.equal(turns[1].label, '第 2 轮', 'empty labels fall back');
+  assert.equal(turns[1].timeLabel, '');
+  assert.equal(turns[2].timeLabel, '10:03');
+  turns.forEach((turn, index) => {
+    assert.equal(turn.w, TURN_W);
+    assert.equal(turn.h, TURN_H);
+    assert.equal(turn.x, session.x + (NODE_W - TURN_W) / 2);
+    assert.equal(turn.y, session.y + NODE_H + TURN_CHAIN_GAP + index * (TURN_H + TURN_GAP_Y));
+    assert.equal(turn.title, turn.label);
+  });
+  assert.equal(turns[0].parentId, 'a');
+  assert.equal(turns[1].parentId, 'turn:a:1');
+  assert.equal(turns[2].parentId, 'turn:a:2');
+
+  const child = layout.nodes.find((node) => node.id === 'a1');
+  assert.ok(child.y >= turns[2].y + TURN_H + 78, 'fork children start after the parent turn chain');
+  assert.equal(turnsOf(layout, 'a1').length, 1, 'child Sessions also get their own turns');
+  assert.equal(turnsOf(layout, 'b').length, 2, 'root siblings get their turns without selecting them');
+
+  const turnEdges = layout.edges.filter((edge) => edge.kind === 'turn');
+  assert.equal(turnEdges.length, 6, 'one straight incoming link per turn node');
+  assert.ok(turnEdges.every((edge) => edge.straight === true));
+  const firstEdge = layout.edges.find((edge) => edge.from === 'a' && edge.to === 'turn:a:1');
+  assert.ok(firstEdge, 'the Session links straight to its first turn');
+  assert.equal(layout.edges.filter((edge) => edge.from === 'a' && edge.kind === 'turn').length, 1, 'turn chains never branch');
+  const firstPath = edgePath(firstEdge, 'vertical');
+  assert.equal(firstPath.includes('C'), false, 'turn links are straight lines, not tree curves');
+  const [fx1, fy1, fx2, fy2] = firstPath.match(/-?\d+(?:\.\d+)?/g).map(Number);
+  assert.equal(fx1, fx2);
+  assert.equal(fy1, session.y + NODE_H);
+  assert.equal(fy2, turns[0].y);
+  const nextEdge = layout.edges.find((edge) => edge.from === 'turn:a:1' && edge.to === 'turn:a:2');
+  assert.ok(nextEdge);
+  assert.equal(nextEdge.kind, 'turn');
+  assert.equal(nextEdge.straight, true);
+  const [nx1, ny1, nx2, ny2] = edgePath(nextEdge, 'vertical').match(/-?\d+(?:\.\d+)?/g).map(Number);
+  assert.equal(nx1, nx2);
+  assert.equal(ny1, turns[0].y + TURN_H);
+  assert.equal(ny2, turns[1].y);
+  for (const edge of turnEdges) {
+    assert.ok(layout.edges.filter((candidate) => candidate.from === edge.from && candidate.kind === 'turn').length <= 1, 'each turn has at most one next turn');
+  }
+  const forkEdge = layout.edges.find((edge) => edge.from === 'a' && edge.to === 'a1');
+  assert.ok(forkEdge);
+  assert.equal(forkEdge.kind, 'session');
+  assert.equal(forkEdge.straight, false);
+  assert.match(edgePath(forkEdge, 'vertical'), / C /, 'Session forks keep their curved tree edge');
 });
 
-test('turn node edges use the turn height so the path ends at its top edge', () => {
-  const layout = buildLayout(
-    [
-      {
-        sessionId: 'a',
-        title: 'A',
-        lastActiveAt: 10,
-        parentSessionId: null,
-        boundaries: [{ turn: 1, atSeq: 5, label: '第一轮', timeLabel: '10:00' }],
-      },
-    ],
+test('horizontal turn chain: every Session points straight right and children start after its turns', () => {
+  const layout = buildLayout(turnRows, 'horizontal', { showTurns: true });
+  const session = layout.nodes.find((node) => node.id === 'a');
+  const turns = turnsOf(layout, 'a');
+  assert.equal(layout.nodes.filter((node) => node.kind === 'turn').length, 6);
+  turns.forEach((turn, index) => {
+    assert.equal(turn.x, session.x + NODE_W + TURN_CHAIN_GAP + index * (TURN_W + TURN_GAP_X));
+    assert.equal(turn.y, session.y + (NODE_H - TURN_H) / 2);
+  });
+  const child = layout.nodes.find((node) => node.id === 'a1');
+  assert.ok(child.x >= turns[2].x + TURN_W + 96, 'fork children start after the parent turn chain');
+  const edge = layout.edges.find((item) => item.from === 'a' && item.to === 'turn:a:1');
+  assert.ok(edge);
+  const path = edgePath(edge, 'horizontal');
+  assert.equal(path.includes('C'), false);
+  const [x1, y1, x2, y2] = path.match(/-?\d+(?:\.\d+)?/g).map(Number);
+  assert.equal(y1, y2);
+  assert.equal(x1, session.x + NODE_W);
+  assert.equal(x2, turns[0].x);
+});
+
+test('showTurns has no effect on Sessions without valid turns and matches the plain layout', () => {
+  const plainRows = turnRows.map((row) => ({ ...row, boundaries: [] }));
+  const plain = buildLayout(plainRows, 'vertical');
+  const withoutTurns = buildLayout(plainRows, 'vertical', { showTurns: true });
+  assert.equal(plain.nodes.some((node) => node.kind === 'turn'), false);
+  assert.equal(withoutTurns.nodes.some((node) => node.kind === 'turn'), false);
+  const shape = (layout) => layout.nodes.map(({ id, x, y, w, h }) => ({ id, x, y, w, h }));
+  assert.deepEqual(shape(withoutTurns), shape(plain));
+  const noShowTurns = buildLayout(turnRows, 'vertical');
+  assert.equal(noShowTurns.nodes.some((node) => node.kind === 'turn'), false, 'turns stay hidden while showTurns is off');
+  const invalidOnly = buildLayout(
+    [{ sessionId: 'x', title: 'X', lastActiveAt: 1, parentSessionId: null, boundaries: [{ turn: 0 }, { turn: 'bad' }] }],
     'vertical',
     { showTurns: true },
   );
-  const edge = layout.edges.find((item) => item.toKind === 'turn');
-  const turn = layout.nodes.find((node) => node.id === edge.to);
-  const path = edgePath(edge, 'vertical');
-  const endY = Number(/ ([^ ]+) ([^ ]+)$/.exec(path)?.[2]);
-  assert.ok(Number.isFinite(endY));
-  assert.ok(Math.abs(endY - turn.y) < 0.01, `path should end at turn top ${turn.y}, got ${endY}`);
-  assert.equal(edge.toH, TURN_H);
+  assert.equal(invalidOnly.nodes.some((node) => node.kind === 'turn'), false);
 });
 
-test('showTurns layout keeps roots session-only and every node finite', () => {
-  const many = [];
-  for (let index = 0; index < 8; index += 1) {
-    many.push({
-      sessionId: `s${index}`,
-      title: `Session ${index}`,
-      lastActiveAt: index,
-      parentSessionId: index % 3 === 0 ? null : `s${index - 1}`,
-      boundaries: [
-        { turn: 1, atSeq: 1, label: 'one', timeLabel: '10:00' },
-        { turn: 2, atSeq: 2, label: 'two', timeLabel: '10:01' },
-      ],
-    });
-  }
-  for (const mode of ['vertical', 'horizontal']) {
-    const layout = buildLayout(many, mode, { showTurns: true });
-    assert.ok(layout.roots.every((id) => !String(id).startsWith('turn:')));
-    assert.ok(layout.nodes.every((node) => Number.isFinite(node.x) && Number.isFinite(node.y)));
-    assert.equal(new Set(layout.nodes.map((node) => node.id)).size, layout.nodes.length);
-  }
-});
-
-test('a long session wraps its turns into a bounded grid band', () => {
-  const boundaries = Array.from({ length: 100 }, (_, index) => ({
-    turn: index + 1,
-    atSeq: index,
-    label: `第 ${index + 1} 轮`,
-    timeLabel: '10:00',
-  }));
-  const rows = [{ sessionId: 'long', title: 'Long', lastActiveAt: 1, parentSessionId: null, boundaries }];
-  const vertical = buildLayout(rows, 'vertical', { showTurns: true });
-  const vTurns = vertical.nodes.filter((node) => node.kind === 'turn');
-  assert.equal(vTurns.length, 100);
-  assert.ok(new Set(vTurns.map((node) => node.x)).size <= 8, 'vertical band wraps at 8 columns');
-  assert.ok(vertical.width <= 8 * TURN_W + 7 * 20 + 2, 'vertical band stays bounded');
-  assert.ok(vertical.height < 100 * (TURN_H + 14), 'vertical band is much shorter than one row');
-  // Reading order is left → right, then next row.
-  assert.equal(vTurns[0].x, vTurns[1].x - (TURN_W + 20));
-  assert.equal(vTurns[0].y, vTurns[1].y);
-
-  const horizontal = buildLayout(rows, 'horizontal', { showTurns: true });
-  const hTurns = horizontal.nodes.filter((node) => node.kind === 'turn');
-  assert.equal(hTurns.length, 100);
-  assert.ok(new Set(hTurns.map((node) => node.y)).size <= 12, 'horizontal band wraps at 12 rows');
-  assert.ok(horizontal.width < 100 * (TURN_W + 20), 'horizontal band is much narrower than one column');
-  assert.equal(hTurns[0].x, hTurns[1].x);
-  assert.equal(hTurns[0].y, hTurns[1].y - (TURN_H + 14));
-});
-
-test('fit keeps a 100-turn session and its whole band inside the viewport', () => {
-  const boundaries = Array.from({ length: 100 }, (_, index) => ({
-    turn: index + 1,
-    atSeq: index,
-    label: `第 ${index + 1} 轮`,
-    timeLabel: '10:00',
-  }));
-  const rows = [{ sessionId: 'long', title: 'Long', lastActiveAt: 1, parentSessionId: null, boundaries }];
-  const viewport = { width: 900, height: 700 };
-  for (const mode of ['vertical', 'horizontal']) {
-    const layout = buildLayout(rows, mode, { showTurns: true });
-    const view = fitSelection(layout, viewport, mode);
-    assert.ok(view.z >= 0.28, `${mode}: fit zoom ${view.z} is not below the turn floor`);
-    const left = -view.x / view.z;
-    const top = -view.y / view.z;
-    const right = (viewport.width - view.x) / view.z;
-    const bottom = (viewport.height - view.y) / view.z;
-    for (const node of layout.nodes) {
-      assert.ok(node.x >= left - 0.01, `${mode}: ${node.id} is clipped on the left`);
-      assert.ok(node.y >= top - 0.01, `${mode}: ${node.id} is clipped on the top`);
-      assert.ok(node.x + node.w <= right + 0.01, `${mode}: ${node.id} is clipped on the right`);
-      assert.ok(node.y + node.h <= bottom + 0.01, `${mode}: ${node.id} is clipped on the bottom`);
-    }
-    // The Session and its newest turn must be inside the viewport.
-    const session = layout.nodes.find((node) => node.kind === 'session');
-    const newest = layout.nodes.find((node) => node.kind === 'turn' && node.turn === 100);
-    for (const node of [session, newest]) {
-      assert.ok(node.x >= left && node.x + node.w <= right, `${mode}: ${node.id} outside horizontally`);
-      assert.ok(node.y >= top && node.y + node.h <= bottom, `${mode}: ${node.id} outside vertically`);
-    }
-  }
-});
-
-test('fit drops older root subtrees when their turn bands would not fit', () => {
-  const longBoundaries = Array.from({ length: 100 }, (_, index) => ({
-    turn: index + 1,
-    atSeq: index,
-    label: `第 ${index + 1} 轮`,
-    timeLabel: '10:00',
-  }));
-  const rows = [
-    { sessionId: 'old', title: 'Old', lastActiveAt: 1, parentSessionId: null, boundaries: longBoundaries },
-    { sessionId: 'new', title: 'New', lastActiveAt: 2, parentSessionId: null, boundaries: longBoundaries },
-  ];
-  const viewport = { width: 900, height: 700 };
-  const layout = buildLayout(rows, 'vertical', { showTurns: true });
-  const view = fitSelection(layout, viewport, 'vertical');
-  const left = -view.x / view.z;
-  const right = (viewport.width - view.x) / view.z;
-  const newest = layout.nodes.find((node) => node.id === 'new');
-  assert.ok(newest.x >= left && newest.x + newest.w <= right, 'newest root is visible');
-  assert.ok(view.z >= 0.28);
-});
-
-test('showTurns ignores invalid turns, dedupes by turn, sorts and keeps IDs disjoint', () => {
-  const layout = buildLayout(
-    [
-      {
-        sessionId: 's',
-        title: 'S',
-        lastActiveAt: 10,
-        parentSessionId: null,
-        boundaries: [
-          { turn: 3, atSeq: 30, label: '第三', timeLabel: '10:03' },
-          { turn: 1, atSeq: 10, label: '旧一', timeLabel: '10:01' },
-          { turn: 'bad' },
-          { turn: 0 },
-          { turn: 1.5 },
-          { turn: -2 },
-          { turn: 1, atSeq: 11, label: '新一', timeLabel: '10:11' },
-          { turn: 2, atSeq: 20, label: '   ', timeLabel: '' },
-        ],
-      },
-      // A Session ID equal to another Session's natural turn ID must not alias it.
-      { sessionId: 'turn:s:1', title: 'Collision', lastActiveAt: 5, parentSessionId: null, boundaries: [] },
-    ],
-    'vertical',
-    { showTurns: true },
-  );
-  const turns = layout.nodes.filter((node) => node.kind === 'turn' && node.sessionId === 's');
-  assert.deepEqual(turns.map((node) => node.turn), [1, 2, 3]);
-  assert.equal(turns[0].label, '新一', 'the later boundary for a duplicated turn wins');
-  assert.equal(turns[0].atSeq, 11);
-  assert.equal(turns[1].label, '第 2 轮', 'an empty label falls back to the turn number');
-  assert.equal(turns[1].timeLabel, '', 'a missing time stays empty so the client hides it');
-  assert.equal(turns[2].label, '第三');
-  assert.equal(new Set(layout.nodes.map((node) => node.id)).size, layout.nodes.length);
-  assert.equal(layout.edges.filter((edge) => edge.toKind === 'turn').length, 3);
-  assert.ok(turns.every((node) => node.x >= 0 && node.y >= 0));
+test('fitSelection includes the turn chains of kept roots and can zoom out to fit them', () => {
+  const long = {
+    sessionId: 'long',
+    title: 'Long',
+    lastActiveAt: 1,
+    parentSessionId: null,
+    boundaries: Array.from({ length: 24 }, (_, index) => ({
+      turn: index + 1,
+      atSeq: index + 1,
+      label: `第 ${index + 1} 轮`,
+      timeLabel: '10:00',
+    })),
+  };
+  const withTurns = buildLayout([long], 'vertical', { showTurns: true });
+  const fitted = fitSelection(withTurns, { width: 500, height: 700 }, 'vertical');
+  assert.ok(fitted.z >= 0.28 && fitted.z < 0.42, `fit includes the long chain instead of ignoring it (${fitted.z})`);
+  const plain = buildLayout([long], 'vertical');
+  assert.ok(fitSelection(plain, { width: 500, height: 700 }, 'vertical').z >= 0.42);
 });

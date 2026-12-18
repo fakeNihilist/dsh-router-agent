@@ -489,6 +489,30 @@ async function main() {
   let failed = false;
   try {
     const { evaluate, screenshot, errors } = browser;
+    const openSettingsSessions = async () => {
+      await evaluate("document.querySelector('button[title=\\\"Router 设置\\\"]')?.click()");
+      await waitFor(evaluate, "!!document.querySelector('.dra-modal-settings')", 4000);
+      await evaluate("document.querySelector('[data-settings-tab=\\\"sessions\\\"]')?.click()");
+      await waitFor(evaluate, "document.querySelectorAll('.dra-workspace').length >= 2", 8000);
+    };
+    const closeSettings = async () => {
+      await evaluate("document.querySelector('.dra-modal-head button[title=\\\"关闭\\\"]')?.click()");
+      await waitFor(evaluate, "!document.querySelector('.dra-modal')", 4000);
+    };
+    const blankPoint = async () => evaluate(`(() => {
+      const canvas = document.querySelector('.dra-canvas');
+      const rect = canvas.getBoundingClientRect();
+      const blocked = [...document.querySelectorAll('.dra-node, .dra-detail, .dra-composer-wrap, .dra-zoom')]
+        .map((node) => node.getBoundingClientRect());
+      for (let y = rect.top + 90; y < rect.bottom - 80; y += 24) {
+        for (let x = rect.left + 30; x < rect.right - 30; x += 24) {
+          if (blocked.some((r) => x >= r.left - 10 && x <= r.right + 10 && y >= r.top - 10 && y <= r.bottom + 10)) continue;
+          const el = document.elementFromPoint(x, y);
+          if (el && (el.classList.contains('dra-canvas') || el.classList.contains('dra-world') || el.classList.contains('dra-edges'))) return { x, y };
+        }
+      }
+      return null;
+    })()`);
     for (let i = 0; i < 80; i += 1) {
       if (await evaluate("document.readyState === 'complete' && document.body?.innerText.includes('Router')")) break;
       await sleep(300);
@@ -654,13 +678,22 @@ async function main() {
       await evaluate("document.querySelector('.dra-node-title')?.textContent ?? ''"),
       '路由插件设计',
     );
-    await evaluate("document.querySelector('button[title=\\\"全部会话\\\"]')?.click()");
-    await waitFor(evaluate, "!!document.querySelector('.dra-modal')", 4000);
-    const otherSessions = await evaluate("document.querySelector('.dra-modal')?.innerText ?? ''");
-    assert.match(otherSessions, /路由插件设计/, 'the session list belongs to the selected project');
-    assert.doesNotMatch(otherSessions, /登录页表单校验/, 'no fixtures from the previous project');
-    await evaluate("document.querySelector('.dra-modal-head button[title=\\\"关闭\\\"]')?.click()");
-    await sleep(200);
+    await openSettingsSessions();
+    const otherWorkspaces = await evaluate(`(() => [...document.querySelectorAll('.dra-workspace')].map((group) => ({
+      name: group.querySelector('.dra-workspace-name')?.textContent ?? '',
+      text: group.innerText,
+    })))()`);
+    assert.match(
+      otherWorkspaces.find((group) => group.name === 'dsh-ra-ui-other')?.text ?? '',
+      /路由插件设计/,
+      'settings lists the other workspace while it is selected',
+    );
+    assert.match(
+      otherWorkspaces.find((group) => group.name === 'dsh-ra-ui-test')?.text ?? '',
+      /登录页表单校验/,
+      'all-sessions settings can operate workspaces other than the selected project',
+    );
+    await closeSettings();
 
     // Back to the fixture project: 13 nodes and its full session list return.
     await evaluate("document.querySelector('.dra-project .dra-select-trigger')?.click()");
@@ -758,24 +791,90 @@ async function main() {
     await evaluate("document.querySelector('.dra-detail button[title=\"关闭详情\"]')?.click()");
     await sleep(250);
 
-    // Settings: the layout menu is themed and escapes the dialog scroll box;
-    // switch to horizontal and verify the fork grows right.
+    // Settings is a left category menu + right pane. Display holds layout and
+    // turn display; Models and Behavior keep their own groups.
     await evaluate("document.querySelector('button[title=\\\"Router 设置\\\"]')?.click()");
-    await waitFor(evaluate, "!!document.querySelector('.dra-modal')", 4000);
+    await waitFor(evaluate, "!!document.querySelector('.dra-modal-settings')", 4000);
+    const settingsMenu = await evaluate(`(() => {
+      const modal = document.querySelector('.dra-modal-settings');
+      const menu = modal?.querySelector('.dra-settings-menu');
+      const pane = modal?.querySelector('.dra-settings-pane');
+      const menuRect = menu?.getBoundingClientRect();
+      const paneRect = pane?.getBoundingClientRect();
+      return {
+        width: modal?.getBoundingClientRect().width ?? 0,
+        height: modal?.getBoundingClientRect().height ?? 0,
+        tabs: [...(menu?.querySelectorAll('.dra-settings-menu-item') ?? [])].map((tab) => ({
+          id: tab.dataset.settingsTab,
+          label: tab.textContent.trim(),
+          selected: tab.getAttribute('aria-selected') === 'true',
+        })),
+        sideBySide: Boolean(menuRect && paneRect && paneRect.left >= menuRect.right - 0.5),
+        paneOverflow: pane ? getComputedStyle(pane).overflowY : '',
+        rows: pane?.querySelectorAll('.dra-setting-row').length ?? 0,
+        descriptions: [...(pane?.querySelectorAll('.dra-setting-desc') ?? [])].map((item) => item.textContent?.trim() ?? ''),
+        layoutLabel: document.querySelector('#dra-layout')?.querySelector('.dra-select-value')?.textContent ?? '',
+        selectWidths: [...(pane?.querySelectorAll('.dra-setting-control .dra-select') ?? [])].map((el) => Math.round(el.getBoundingClientRect().width)),
+        selectHeights: [...(pane?.querySelectorAll('.dra-setting-control .dra-select') ?? [])].map((el) => Math.round(el.getBoundingClientRect().height)),
+        text: pane?.innerText ?? '',
+      };
+    })()`);
+    assert.deepEqual(settingsMenu.tabs.map((tab) => tab.id), ['display', 'models', 'behavior', 'sessions']);
+    assert.deepEqual(settingsMenu.tabs.map((tab) => tab.label), ['显示', '模型', '行为', '会话索引']);
+    assert.equal(settingsMenu.tabs[0].selected, true, 'settings opens on the display group');
+    assert.ok(settingsMenu.width >= 740, `settings dialog should be wide enough for a left menu and a right pane, got ${settingsMenu.width}`);
+    assert.ok(settingsMenu.height >= 520, `settings dialog should use its fixed height, got ${settingsMenu.height}`);
+    assert.equal(settingsMenu.sideBySide, true, 'category menu sits left of the settings pane');
+    assert.equal(settingsMenu.paneOverflow, 'auto', 'only the right pane scrolls');
+    assert.equal(settingsMenu.rows, 2, 'display group has layout and turn display');
+    assert.equal(settingsMenu.descriptions.length, 2);
+    assert.ok(settingsMenu.descriptions.every((text) => text.length > 0 && text.length <= 30), 'display hints stay concise');
+    assert.equal(settingsMenu.layoutLabel, '纵向', 'layout option copy is compact');
+    assert.equal(settingsMenu.selectWidths.length, 1);
+    assert.ok(settingsMenu.selectWidths.every((width) => width >= 180 && width <= 212), `settings dropdowns stay compact, got ${settingsMenu.selectWidths}`);
+    assert.ok(settingsMenu.selectHeights.every((height) => height >= 24 && height <= 40), `settings dropdowns stay one-line tall, got ${settingsMenu.selectHeights}`);
+    assert.doesNotMatch(settingsMenu.text, /只用于 Router 的对话与路由判断|用于首次建立索引和后台摘要刷新|在会话下方只读显示已完成轮次/);
+    await screenshot('03-settings');
+
+    // Models group: three model selects; other groups' controls are hidden.
+    await evaluate("document.querySelector('[data-settings-tab=\\\"models\\\"]')?.click()");
+    await waitFor(evaluate, "!!document.querySelector('#dra-ra-model')", 4000);
     const settingsModels = await evaluate(`(() => {
       const trigger = document.querySelector('#dra-ra-model');
+      const pane = document.querySelector('.dra-settings-pane');
       return {
-        text: document.querySelector('.dra-modal')?.innerText ?? '',
+        text: pane?.innerText ?? '',
         raLabel: trigger?.querySelector('.dra-select-value')?.textContent ?? '',
         raDisabled: Boolean(trigger?.disabled),
         hasIndexModel: !!document.querySelector('#dra-index-model'),
+        hasNewModel: !!document.querySelector('#dra-new-model'),
         hasAutoAsk: !!document.querySelector('#dra-auto-ask'),
         hasTracking: !!document.querySelector('#dra-tracking-days'),
+        hasShowTurns: !!document.querySelector('#dra-show-turns'),
+        height: pane?.closest('.dra-modal')?.getBoundingClientRect().height ?? 0,
+        effort: {
+          ra: !!document.querySelector('#dra-ra-effort'),
+          index: !!document.querySelector('#dra-index-effort'),
+          new: !!document.querySelector('#dra-new-effort'),
+          raLabel: document.querySelector('#dra-ra-effort .dra-select-value')?.textContent ?? '',
+        },
+        rows: pane?.querySelectorAll('.dra-setting-row').length ?? 0,
+        descriptions: [...(pane?.querySelectorAll('.dra-setting-desc') ?? [])].map((item) => item.textContent?.trim() ?? ''),
+        selectWidths: [...(pane?.querySelectorAll('.dra-setting-control .dra-select') ?? [])].map((el) => Math.round(el.getBoundingClientRect().width)),
+        selectHeights: [...(pane?.querySelectorAll('.dra-setting-control .dra-select') ?? [])].map((el) => Math.round(el.getBoundingClientRect().height)),
       };
     })()`);
     assert.equal(settingsModels.hasIndexModel, true, 'settings expose a separate index model');
-    assert.equal(settingsModels.hasAutoAsk, true, 'settings expose the auto-ask policy');
-    assert.equal(settingsModels.hasTracking, true, 'settings expose the tracking window');
+    assert.equal(settingsModels.hasNewModel, true, 'settings expose the new-session model');
+    assert.equal(settingsModels.hasAutoAsk, false, 'behavior controls belong to another group');
+    assert.equal(settingsModels.hasTracking, false);
+    assert.equal(settingsModels.hasShowTurns, false);
+    assert.equal(settingsModels.rows, 3);
+    assert.equal(settingsModels.height, settingsMenu.height, 'the dialog height stays fixed on the model group');
+    assert.ok(settingsModels.selectWidths.length >= 3);
+    assert.ok(settingsModels.selectWidths.every((width) => width >= 180 && width <= 212), `model dropdowns stay compact, got ${settingsModels.selectWidths}`);
+    assert.ok(settingsModels.selectHeights.every((height) => height >= 24 && height <= 40), `model dropdowns stay one-line tall, got ${settingsModels.selectHeights}`);
+    assert.ok(settingsModels.descriptions.every((text) => text.length > 0 && text.length <= 24));
     assert.match(settingsModels.text, /新建和分叉/);
     assert.match(settingsModels.text, /索引模型/);
     if (!settingsModels.raDisabled) {
@@ -783,37 +882,220 @@ async function main() {
         settingsModels.raLabel && settingsModels.raLabel !== '选择模型',
         `RA model should fall back to a catalog model, got "${settingsModels.raLabel}"`,
       );
+      assert.equal(settingsModels.effort.ra, true, 'reasoning-capable models expose a thinking effort selector');
+      assert.equal(settingsModels.effort.index, true);
+      assert.equal(settingsModels.effort.new, true);
+      assert.match(settingsModels.effort.raLabel, /思考强度：Max/, 'the deployment default effort is preselected');
     }
-    const settingsLayout = await evaluate(`(() => {
-      const modal = document.querySelector('.dra-modal');
-      const rows = [...document.querySelectorAll('.dra-modal-settings .dra-setting-row')];
-      const first = rows[0];
-      const copy = first?.querySelector('.dra-setting-copy')?.getBoundingClientRect();
-      const control = first?.querySelector('.dra-setting-control')?.getBoundingClientRect();
+    await screenshot('03-settings-models');
+
+    // Pick a different thinking effort for the Router model; the choice must
+    // survive tab switches and be included when the settings are saved.
+    if (!settingsModels.raDisabled && settingsModels.effort.ra) {
+      await evaluate("document.querySelector('#dra-ra-effort')?.click()");
+      await waitFor(evaluate, "!!document.querySelector('.dra-select-pop')", 4000);
+      const effortOptions = await evaluate(`(() => [...document.querySelectorAll('.dra-select-pop [role="option"]')].map((option) => ({
+        value: option.dataset.value,
+        label: option.textContent.trim(),
+      })))()`);
+      assert.ok(effortOptions.some((option) => option.value === 'low'), 'the model catalog exposes the low effort');
+      assert.ok(effortOptions.some((option) => option.value === 'max'), 'the model catalog exposes the max effort');
+      assert.ok(effortOptions.every((option) => option.label.startsWith('思考强度：')), 'effort options name the setting');
+      await evaluate(`(() => {
+        const option = [...document.querySelectorAll('.dra-select-pop [role="option"]')].find((item) => item.dataset.value === 'low');
+        option?.click();
+      })()`);
+      await waitFor(evaluate, "!document.querySelector('.dra-select-pop')", 3000);
+      assert.match(
+        await evaluate("document.querySelector('#dra-ra-effort .dra-select-value')?.textContent ?? ''"),
+        /low/i,
+        'the selected effort is reflected in the trigger',
+      );
+    }
+
+    // Behavior group: auto-ask policy and tracking window.
+    await evaluate("document.querySelector('[data-settings-tab=\\\"behavior\\\"]')?.click()");
+    await waitFor(evaluate, "!!document.querySelector('#dra-auto-ask')", 4000);
+    const settingsBehavior = await evaluate(`(() => {
+      const pane = document.querySelector('.dra-settings-pane');
       return {
-        rows: rows.length,
-        width: modal?.getBoundingClientRect().width ?? 0,
-        sideBySide: Boolean(copy && control && control.left >= copy.right),
-        descriptions: [...document.querySelectorAll('.dra-modal-settings .dra-setting-desc')].map((item) => item.textContent?.trim() ?? ''),
-        layoutLabel: document.querySelector('#dra-layout')?.querySelector('.dra-select-value')?.textContent ?? '',
-        text: modal?.innerText ?? '',
+        hasAutoAsk: !!document.querySelector('#dra-auto-ask'),
+        hasTracking: !!document.querySelector('#dra-tracking-days'),
+        hasRaModel: !!document.querySelector('#dra-ra-model'),
+        height: pane?.closest('.dra-modal')?.getBoundingClientRect().height ?? 0,
+        rows: pane?.querySelectorAll('.dra-setting-row').length ?? 0,
+        descriptions: [...(pane?.querySelectorAll('.dra-setting-desc') ?? [])].map((item) => item.textContent?.trim() ?? ''),
+        selectWidths: [...(pane?.querySelectorAll('.dra-setting-control .dra-select') ?? [])].map((el) => Math.round(el.getBoundingClientRect().width)),
+        text: pane?.innerText ?? '',
       };
     })()`);
-    assert.equal(settingsLayout.rows, 7, 'settings has seven rows');
-    assert.ok(settingsLayout.width >= 600, `settings dialog should use the widened two-column layout, got ${settingsLayout.width}`);
-    assert.equal(settingsLayout.sideBySide, true, 'setting label/description sits left of its control');
-    assert.equal(settingsLayout.descriptions.length, 7, 'every setting carries a short hint');
-    assert.ok(
-      settingsLayout.descriptions.every((text) => text.length > 0 && text.length <= 24),
-      'setting hints are concise',
+    assert.equal(settingsBehavior.hasAutoAsk, true, 'settings expose the auto-ask policy');
+    assert.equal(settingsBehavior.hasTracking, true, 'settings expose the tracking window');
+    assert.equal(settingsBehavior.hasRaModel, false, 'model controls belong to the model group');
+    assert.equal(settingsBehavior.rows, 2);
+    assert.equal(settingsBehavior.height, settingsMenu.height, 'the dialog height stays fixed on the behavior group');
+    assert.equal(settingsBehavior.selectWidths.length, 2);
+    assert.ok(settingsBehavior.selectWidths.every((width) => width >= 180 && width <= 212), `behavior dropdowns stay compact, got ${settingsBehavior.selectWidths}`);
+    assert.ok(settingsBehavior.descriptions.every((text) => text.length > 0 && text.length <= 24));
+    assert.match(settingsBehavior.text, /自动执行追问/);
+    assert.match(settingsBehavior.text, /跟踪范围/);
+    await screenshot('03-settings-behavior');
+
+    // All sessions lives in settings, grouped by workspace (both fixture projects).
+    await evaluate("document.querySelector('[data-settings-tab=\\\"sessions\\\"]')?.click()");
+    await waitFor(evaluate, "document.querySelectorAll('.dra-workspace').length >= 2", 8000);
+    const settingsSessions = await evaluate(`(() => {
+      const modal = document.querySelector('.dra-modal-settings');
+      const pane = modal?.querySelector('.dra-settings-pane');
+      const foot = modal?.querySelector('.dra-modal-foot');
+      const apply = [...(foot?.querySelectorAll('button') ?? [])].find((item) => item.textContent.includes('应用更改'));
+      return {
+        width: modal?.getBoundingClientRect().width ?? 0,
+        height: modal?.getBoundingClientRect().height ?? 0,
+        groups: [...(pane?.querySelectorAll('.dra-workspace') ?? [])].map((group) => ({
+          name: group.querySelector('.dra-workspace-name')?.textContent ?? '',
+          path: group.dataset.workspace ?? '',
+          count: group.querySelector('.dra-workspace-count')?.textContent ?? '',
+          checks: group.querySelectorAll('.dra-check').length,
+          checked: group.querySelectorAll('.dra-check:checked').length,
+          titles: [...group.querySelectorAll('.dra-list-title')].map((node) => node.textContent ?? ''),
+          reasons: [...group.querySelectorAll('.dra-list-sub')].map((node) => node.textContent ?? ''),
+        })),
+        checks: pane?.querySelectorAll('.dra-check').length ?? 0,
+        checked: pane?.querySelectorAll('.dra-check:checked').length ?? 0,
+        applyDisabled: apply?.disabled,
+        applyLabel: apply?.textContent.trim() ?? '',
+        count: modal?.querySelector('.dra-modal-count')?.textContent ?? '',
+        paneOverflow: pane ? getComputedStyle(pane).overflowY : '',
+        modalOverflow: modal ? getComputedStyle(modal).overflow : '',
+        footOutsidePane: Boolean(pane && foot && !pane.contains(foot)),
+        text: pane?.innerText ?? '',
+        tabCount: modal?.querySelector('[data-settings-tab="sessions"] .dra-settings-menu-count')?.textContent ?? '',
+        hasLegacyHeaderButton: [...document.querySelectorAll('button[title="全部会话"]')].some((button) => !button.closest('.dra-modal-settings')),
+        filter: {
+          exists: !!document.querySelector('#dra-workspace-filter'),
+          label: modal?.querySelector('.dra-workspace-filter-label')?.textContent ?? '',
+          value: document.querySelector('#dra-workspace-filter .dra-select-value')?.textContent ?? '',
+          width: Math.round(document.querySelector('#dra-workspace-filter')?.getBoundingClientRect().width ?? 0),
+        },
+      };
+    })()`);
+    assert.ok(settingsSessions.width >= 740);
+    assert.equal(settingsSessions.height, settingsMenu.height, 'the dialog height stays fixed on the all-sessions group');
+    assert.equal(settingsSessions.groups.length, 2, 'all fixture workspaces are listed');
+    const mainGroup = settingsSessions.groups.find((group) => group.name === 'dsh-ra-ui-test');
+    const otherGroup = settingsSessions.groups.find((group) => group.name === 'dsh-ra-ui-other');
+    assert.ok(mainGroup && otherGroup, 'both the main and second workspace groups are present');
+    assert.equal(mainGroup.checks, 16, 'every main-project session gets a checkbox');
+    assert.equal(mainGroup.checked, 13, 'the 13 tracked main fixtures start checked');
+    assert.equal(mainGroup.count, '已索引 13 / 16');
+    assert.equal(otherGroup.checks, 1, 'the second workspace session is listed too');
+    assert.equal(otherGroup.checked, 1);
+    assert.deepEqual(otherGroup.titles, ['路由插件设计']);
+    assert.equal(otherGroup.count, '已索引 1 / 1');
+    assert.equal(settingsSessions.checks, 17);
+    assert.equal(settingsSessions.checked, 14);
+    assert.equal(settingsSessions.applyDisabled, true, 'apply stays disabled without a change');
+    assert.equal(settingsSessions.applyLabel, '应用更改', 'apply label carries no count');
+    assert.match(settingsSessions.count, /14 \/ 17/);
+    assert.equal(settingsSessions.tabCount, '14/17', 'the menu badge reflects all workspaces');
+    assert.equal(settingsSessions.hasLegacyHeaderButton, false, 'the top-bar all-sessions button is gone');
+    assert.equal(settingsSessions.filter.exists, true, 'the session index has a workspace filter dropdown above the list');
+    assert.equal(settingsSessions.filter.label, '筛选工作区');
+    assert.equal(settingsSessions.filter.value, '全部工作区');
+    assert.ok(settingsSessions.filter.width >= 180 && settingsSessions.filter.width <= 222, `the session filter stays compact, got ${settingsSessions.filter.width}`);
+    assert.match(settingsSessions.text, /旧版：导出修复/);
+    assert.match(settingsSessions.text, /旧版：CSV 转义/);
+    assert.match(settingsSessions.text, /旧版：登录态过期/);
+    assert.match(settingsSessions.text, /按工作区管理索引/);
+    assert.equal(settingsSessions.paneOverflow, 'auto', 'the right pane scrolls');
+    assert.equal(settingsSessions.modalOverflow, 'hidden', 'the dialog itself does not scroll');
+    assert.equal(settingsSessions.footOutsidePane, true, 'the action row sits outside the scrolling pane');
+    await screenshot('05-all-sessions');
+    // The dropdown above the workspace list filters by workspace; choosing one
+    // shows all of its Sessions, not a single Session.
+    await evaluate("document.querySelector('#dra-workspace-filter')?.click()");
+    await waitFor(evaluate, "!!document.querySelector('.dra-select-pop')", 3000);
+    const workspaceFilterOptions = await evaluate(`(() => [...document.querySelectorAll('.dra-select-pop [role="option"]')].map((option) => ({
+      value: option.dataset.value ?? '',
+      label: option.textContent.trim(),
+    })))()`);
+    assert.equal(workspaceFilterOptions.length, 3, 'the filter offers both workspaces plus all workspaces');
+    assert.ok(workspaceFilterOptions.some((option) => option.value === '' && option.label.startsWith('全部工作区')), 'the filter can return to all workspaces');
+    assert.deepEqual(
+      workspaceFilterOptions.filter((option) => option.value !== '').map((option) => option.label.replace(/✓$/, '')).sort(),
+      ['dsh-ra-ui-other', 'dsh-ra-ui-test'],
+      'the filter options are workspaces, not individual Sessions',
     );
-    assert.equal(settingsLayout.layoutLabel, '纵向', 'layout option copy is compact');
-    assert.doesNotMatch(
-      settingsLayout.text,
-      /只用于 Router 的对话与路由判断|用于首次建立索引和后台摘要刷新|只在输入区开启/,
-      'old verbose settings copy is gone',
+    const workspaceTarget = workspaceFilterOptions.find((option) => option.value && option.label === 'dsh-ra-ui-test');
+    assert.ok(workspaceTarget, 'the main workspace is offered by the filter');
+    await evaluate(`(() => {
+      const option = [...document.querySelectorAll('.dra-select-pop [role="option"]')].find((item) => item.dataset.value === ${JSON.stringify(workspaceTarget.value)});
+      option?.click();
+    })()`);
+    await waitFor(evaluate, "document.querySelectorAll('.dra-workspace').length === 1 && document.querySelectorAll('.dra-workspace .dra-check').length === 16", 3000);
+    const filteredWorkspace = await evaluate(`(() => {
+      const modal = document.querySelector('.dra-modal-settings');
+      return {
+        groups: document.querySelectorAll('.dra-workspace').length,
+        rows: document.querySelectorAll('.dra-workspace .dra-check-row').length,
+        checked: document.querySelectorAll('.dra-workspace .dra-check:checked').length,
+        workspace: document.querySelector('.dra-workspace-name')?.textContent ?? '',
+        filterLabel: document.querySelector('#dra-workspace-filter .dra-select-value')?.textContent ?? '',
+        filterCount: modal?.querySelector('.dra-workspace-filter-count')?.textContent ?? '',
+        footCount: modal?.querySelector('.dra-modal-count')?.textContent ?? '',
+        tabCount: modal?.querySelector('[data-settings-tab="sessions"] .dra-settings-menu-count')?.textContent ?? '',
+        firstChecked: !!document.querySelector('.dra-workspace .dra-check')?.checked,
+      };
+    })()`);
+    assert.equal(filteredWorkspace.groups, 1);
+    assert.equal(filteredWorkspace.rows, 16, 'choosing a workspace keeps every Session in that workspace');
+    assert.equal(filteredWorkspace.checked, 13);
+    assert.equal(filteredWorkspace.workspace, 'dsh-ra-ui-test');
+    assert.equal(filteredWorkspace.filterLabel, 'dsh-ra-ui-test');
+    assert.match(filteredWorkspace.filterCount, /显示 16 \/ 17/);
+    assert.match(filteredWorkspace.footCount, /13 \/ 16/);
+    assert.equal(filteredWorkspace.tabCount, '14/17', 'the category badge still summarizes all workspaces');
+    await screenshot('05-all-sessions-filter');
+
+    // Toggling under the filter stays inside the visible workspace; reverting
+    // leaves no pending change and clearing brings every workspace back.
+    await evaluate("document.querySelector('.dra-workspace .dra-check')?.click()");
+    await sleep(140);
+    const filteredToggle = await evaluate(`(() => ({
+      rows: document.querySelectorAll('.dra-workspace .dra-check-row').length,
+      checked: document.querySelectorAll('.dra-workspace .dra-check:checked').length,
+      footCount: document.querySelector('.dra-modal-settings .dra-modal-count')?.textContent ?? '',
+      applyDisabled: [...document.querySelectorAll('.dra-modal-foot button')].find((item) => item.textContent.includes('应用更改'))?.disabled,
+    }))()`);
+    assert.equal(filteredToggle.rows, 16, 'toggling a checkbox does not narrow the workspace list');
+    assert.equal(
+      filteredToggle.checked,
+      filteredWorkspace.checked + (filteredWorkspace.firstChecked ? -1 : 1),
+      'the filtered checkbox toggles one visible Session',
     );
-    await screenshot('03-settings');
+    assert.equal(filteredToggle.applyDisabled, false);
+    assert.match(filteredToggle.footCount, / \/ 16$/);
+    await evaluate("document.querySelector('.dra-workspace .dra-check')?.click()");
+    await waitFor(evaluate, "[...document.querySelectorAll('.dra-modal-foot button')].find((item) => item.textContent.includes('应用更改'))?.disabled === true", 2000);
+    await evaluate("document.querySelector('#dra-workspace-filter')?.click()");
+    await waitFor(evaluate, "!!document.querySelector('.dra-select-pop')", 3000);
+    await evaluate(`(() => {
+      const option = [...document.querySelectorAll('.dra-select-pop [role="option"]')].find((item) => item.textContent.trim().startsWith('全部工作区'));
+      option?.click();
+    })()`);
+    await waitFor(evaluate, "document.querySelectorAll('.dra-workspace').length === 2 && document.querySelectorAll('.dra-workspace .dra-check').length === 17", 3000);
+    const unfilteredSessions = await evaluate(`(() => ({
+      label: document.querySelector('#dra-workspace-filter .dra-select-value')?.textContent ?? '',
+      count: document.querySelector('.dra-modal-settings .dra-modal-count')?.textContent ?? '',
+      filterCount: document.querySelector('.dra-workspace-filter-count')?.textContent ?? '',
+    }))()`);
+    assert.equal(unfilteredSessions.label, '全部工作区');
+    assert.match(unfilteredSessions.count, /14 \/ 17/);
+    assert.equal(unfilteredSessions.filterCount, '', 'the filtered count badge disappears without a filter');
+    // Return to Display and verify the themed layout menu still escapes the dialog.
+    await evaluate("document.querySelector('[data-settings-tab=\\\"display\\\"]')?.click()");
+    await waitFor(evaluate, "!!document.querySelector('#dra-layout')", 4000);
     await evaluate("document.querySelector('#dra-layout')?.click()");
     await waitFor(evaluate, "!!document.querySelector('.dra-select-pop')", 4000);
     await sleep(220);
@@ -839,6 +1121,15 @@ async function main() {
     await waitFor(evaluate, "!document.querySelector('.dra-select-pop')", 3000);
     await evaluate(`(() => { const button = [...document.querySelectorAll('.dra-modal button')].find((item) => item.textContent.trim() === '保存'); button.click(); })()`);
     await waitFor(evaluate, "!document.querySelector('.dra-modal')", 5000);
+    const savedSettings = await fetchJson(
+      `${server.base}/api/router/state?project=${encodeURIComponent(PROJECT)}`,
+      server.cookie,
+    );
+    if (!settingsModels.raDisabled && settingsModels.effort.ra) {
+      assert.equal(savedSettings.settings.raModel?.reasoningEffort, 'low', 'the chosen Router model effort is persisted');
+    }
+    assert.equal(savedSettings.settings.indexModel, null, 'untouched model defaults stay unset');
+    assert.equal(savedSettings.settings.defaultSessionModel, null, 'untouched model defaults stay unset');
     await sleep(3400);
     const horizontal = await evaluate(`(() => {
       const find = (title) => [...document.querySelectorAll('.dra-node')].find((node) => node.querySelector('.dra-node-title')?.textContent === title);
@@ -848,93 +1139,152 @@ async function main() {
     })()`);
     assert.ok(horizontal.child.left > horizontal.parent.right, 'horizontal fork must grow right');
     await screenshot('04-horizontal');
-
-    // Show-turns toggle (default off): enabling it adds read-only turn nodes in
-    // a wrapped band under/right of each session; a highlight survives polling;
-    // clicking a turn changes neither the selected session nor the open detail.
-    assert.equal(await evaluate("document.querySelectorAll('.dra-turn').length"), 0, 'turns are hidden by default');
+    // Show-turns draws every Session's completed turns directly on the canvas
+    // as a straight chronological chain; no Session has to be selected first.
+    assert.equal(await evaluate("document.querySelectorAll('.dra-turn, .dra-timeline-panel, .dra-timeline').length"), 0, 'turns are hidden by default');
+    const treeBeforeTurns = await evaluate(`(() => ({
+      nodes: document.querySelectorAll('.dra-node').length,
+      edges: document.querySelectorAll('.dra-edge').length,
+      transform: document.querySelector('.dra-world')?.style.transform ?? '',
+    }))()`);
     await evaluate("document.querySelector('button[title=\\\"Router 设置\\\"]')?.click()");
-    await waitFor(evaluate, "!!document.querySelector('.dra-modal')", 4000);
+    await waitFor(evaluate, "!!document.querySelector('.dra-modal-settings')", 4000);
     await evaluate("document.querySelector('#dra-show-turns')?.click()");
     await sleep(120);
     await evaluate(`(() => { const button = [...document.querySelectorAll('.dra-modal button')].find((item) => item.textContent.trim() === '保存'); button.click(); })()`);
     await waitFor(evaluate, "!document.querySelector('.dra-modal')", 5000);
-    await waitFor(evaluate, "document.querySelectorAll('.dra-turn').length > 0", 8000);
-    await sleep(400);
-    const turnsOn = await evaluate(`(() => {
-      const nodes = [...document.querySelectorAll('.dra-turn')];
-      const first = nodes[0];
-      const sessionId = first?.dataset.sessionId ?? '';
-      const session = [...document.querySelectorAll('.dra-node')].find((node) => node.dataset.sessionId === sessionId);
+    await sleep(600);
+    const stateAfterTurns = await fetchJson(`${server.base}/api/router/state?project=${encodeURIComponent(PROJECT)}`, server.cookie);
+    const expectedTurns = stateAfterTurns.tree.sessions.reduce((sum, row) => sum + (row.boundaries?.length ?? 0), 0);
+    assert.ok(expectedTurns >= 20, `fixture carries enough turns for the chain layout, got ${expectedTurns}`);
+    await waitFor(evaluate, `document.querySelectorAll('.dra-turn').length === ${expectedTurns}`, 5000);
+    const treeAfterTurns = await evaluate(`(() => ({
+      sessionNodes: document.querySelectorAll('.dra-node').length,
+      edges: document.querySelectorAll('.dra-edge').length,
+      turnNodes: document.querySelectorAll('.dra-turn').length,
+      turnEdges: document.querySelectorAll('.dra-edge[data-kind="turn"]').length,
+      timelinePanels: document.querySelectorAll('.dra-timeline-panel, .dra-timeline').length,
+      selected: document.querySelectorAll('.dra-node[data-selected="true"]').length,
+      detail: !!document.querySelector('.dra-detail'),
+      turnDimFlags: [...document.querySelectorAll('.dra-turn')].map((node) => node.dataset.dim),
+    }))()`);
+    assert.equal(treeAfterTurns.sessionNodes, treeBeforeTurns.nodes, 'turning on turns adds no extra Session cards');
+    assert.equal(treeAfterTurns.turnNodes, expectedTurns, 'every completed turn of every Session is drawn immediately');
+    assert.equal(treeAfterTurns.turnEdges, expectedTurns, 'one incoming straight link per turn');
+    assert.equal(treeAfterTurns.edges, treeBeforeTurns.edges + expectedTurns, 'turn chains add start and continuation links');
+    assert.equal(treeAfterTurns.timelinePanels, 0, 'the old selected-only timeline panel is gone');
+    assert.equal(treeAfterTurns.selected, 0, 'turns render with no selected Session');
+    assert.equal(treeAfterTurns.detail, false);
+    assert.ok(treeAfterTurns.turnDimFlags.every((flag) => flag === 'false'), 'every turn renders bright before any search');
+
+    const chains = await evaluate(`(() => {
+      const byTitle = (title) => [...document.querySelectorAll('.dra-node')].find((node) => node.querySelector('.dra-node-title')?.textContent === title);
+      const sessionEl = byTitle('登录页：验证码刷新');
+      const rootEl = byTitle('登录页表单校验');
+      const childId = sessionEl?.dataset.sessionId ?? '';
+      const rootId = rootEl?.dataset.sessionId ?? '';
+      const rect = (el) => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height }; };
+      const turnsFor = (id) => [...document.querySelectorAll('.dra-turn')]
+        .filter((node) => node.dataset.sessionId === id)
+        .sort((left, right) => Number(left.dataset.turn) - Number(right.dataset.turn));
+      const describe = (node) => ({ turn: Number(node.dataset.turn), text: node.innerText, aria: node.getAttribute('aria-label') ?? '', role: node.getAttribute('role') ?? '', pressed: node.getAttribute('aria-pressed') ?? '', rect: rect(node) });
       return {
-        count: nodes.length,
-        sessionId,
-        badge: first?.querySelector('.dra-turn-badge')?.textContent ?? '',
-        label: first?.querySelector('.dra-turn-label')?.textContent ?? '',
-        time: first?.querySelector('.dra-turn-time')?.textContent ?? '',
-        aria: first?.getAttribute('aria-label') ?? '',
-        sessionRight: Boolean(session && session.getBoundingClientRect().right <= first.getBoundingClientRect().left),
-        world: document.querySelector('.dra-world')?.style.transform ?? '',
+        sessionId: childId,
+        turns: turnsFor(childId).map(describe),
+        sessionRect: rect(sessionEl),
+        rootTurns: turnsFor(rootId).map(describe),
+        rootRect: rect(rootEl),
+        allTurnEdges: [...document.querySelectorAll('.dra-edge[data-kind="turn"]')].map((edge) => ({ straight: edge.dataset.straight ?? '', d: edge.getAttribute('d') ?? '', kind: edge.dataset.kind ?? '' })),
+        sessionEdges: [...document.querySelectorAll('.dra-edge[data-kind="session"]')].length,
       };
     })()`);
-    assert.ok(turnsOn.count > 0, 'enabling showTurns renders turn nodes');
-    assert.match(turnsOn.badge, /^T\d+$/);
-    assert.ok(turnsOn.label.length > 0, 'turn node shows the prompt label');
-    assert.ok(turnsOn.time.length > 0, 'turn node shows the turn time label');
-    assert.ok(turnsOn.aria.includes(turnsOn.time), 'turn aria-label includes the time label');
-    // The settings step above switched the layout to horizontal, so the wrapped
-    // turn band sits to the right of its Session.
-    assert.equal(turnsOn.sessionRight, true, 'horizontal turn band sits right of its session');
+    assert.ok(chains.sessionId.length > 0, 'the selected fixture Session exists');
+    assert.deepEqual(chains.turns.map((turn) => turn.turn), [1, 2, 3], 'turns run in chronological order');
+    assert.deepEqual(chains.rootTurns.map((turn) => turn.turn), [1, 2], 'the root Session has its own turn chain too');
+    assert.equal(chains.turns[0].role, 'button');
+    assert.equal(chains.turns[0].pressed, 'false');
+    assert.match(chains.turns[0].text, /T1/, 'each turn shows its Tn badge');
+    assert.ok(chains.turns.every((turn) => turn.aria.length > 0 && turn.text.length > 0), 'each turn exposes its label/time text and aria label');
+    const childStateRow = stateAfterTurns.tree.sessions.find((row) => row.title === '登录页：验证码刷新');
+    for (const [index, boundary] of childStateRow.boundaries.entries()) {
+      assert.ok(chains.turns[index].text.includes(boundary.label), `turn ${index + 1} shows its prompt label`);
+      assert.ok(chains.turns[index].aria.includes(boundary.label));
+      if (boundary.timeLabel) assert.ok(chains.turns[index].text.includes(boundary.timeLabel), `turn ${index + 1} shows its time`);
+    }
+    const [firstTurn, secondTurn, thirdTurn] = chains.turns.map((turn) => turn.rect);
+    assert.ok(firstTurn.left >= chains.sessionRect.right - 1, 'the turn chain is drawn to the right of its Session in horizontal mode');
+    assert.ok(secondTurn.left >= firstTurn.right, 'turns form one straight row, not a wrapped grid');
+    assert.ok(thirdTurn.left >= secondTurn.right);
+    assert.ok(Math.abs((firstTurn.top + firstTurn.height / 2) - (chains.sessionRect.top + chains.sessionRect.height / 2)) < 2, 'turn boxes share the Session center line');
+    assert.ok(Math.abs(secondTurn.top - firstTurn.top) < 1 && Math.abs(thirdTurn.top - firstTurn.top) < 1);
+    assert.ok(chains.sessionRect.left >= chains.rootTurns.at(-1).rect.right - 1, 'fork children start after the parent turn chain');
+    assert.equal(chains.allTurnEdges.length, expectedTurns, 'the DOM has the straight link for every turn node');
+    assert.ok(chains.allTurnEdges.every((edge) => edge.kind === 'turn' && edge.straight === 'true'), 'all turn links are marked straight');
+    assert.ok(chains.allTurnEdges.every((edge) => edge.d.includes('L') && !edge.d.includes('C')), 'turn links use straight segments, not tree curves');
+    assert.equal(chains.sessionEdges, treeBeforeTurns.edges, 'the original Session tree edges remain');
 
-    // Select the owning Session first; clicking a turn must leave it selected
-    // and keep its detail open. Then wait across the 2.2s poll: the highlight
-    // must survive a layout rebuild caused by refreshed state.
+    // Clicking a turn only highlights it; it does not select or open its Session.
     await evaluate(`(() => {
-      const node = [...document.querySelectorAll('.dra-node')].find((item) => item.dataset.sessionId === ${JSON.stringify(turnsOn.sessionId)});
+      const node = [...document.querySelectorAll('.dra-turn')].find((item) => item.dataset.sessionId === ${JSON.stringify(chains.sessionId)} && item.dataset.turn === '1');
       node?.click();
     })()`);
-    await waitFor(evaluate, "!!document.querySelector('.dra-detail')", 4000);
-    const detailBefore = await evaluate("document.querySelector('.dra-detail-title')?.textContent ?? ''");
-    await evaluate("document.querySelectorAll('.dra-turn')[0]?.click()");
     await sleep(3200);
     const activeAfterPoll = await evaluate(`(() => ({
       active: document.querySelectorAll('.dra-turn[data-active="true"]').length,
-      activeId: document.querySelector('.dra-turn[data-active="true"]')?.dataset.sessionId ?? '',
+      activeTurn: document.querySelector('.dra-turn[data-active="true"]')?.dataset.turn ?? '',
+      activeAria: document.querySelector('.dra-turn[data-active="true"]')?.getAttribute('aria-pressed') ?? '',
+      turnNodes: document.querySelectorAll('.dra-turn').length,
       selected: document.querySelectorAll('.dra-node[data-selected="true"]').length,
-      selectedId: document.querySelector('.dra-node[data-selected="true"]')?.dataset.sessionId ?? '',
-      selectedCount: document.querySelectorAll('.dra-node[data-selected="true"]').length,
-      detailOpen: Boolean(document.querySelector('.dra-detail')),
-      detailTitle: document.querySelector('.dra-detail-title')?.textContent ?? '',
+      detail: !!document.querySelector('.dra-detail'),
     }))()`);
     assert.equal(activeAfterPoll.active, 1, 'turn highlight survives a state poll');
-    assert.equal(activeAfterPoll.activeId, turnsOn.sessionId);
-    assert.equal(activeAfterPoll.selected, 1, 'clicking a turn keeps the existing selection');
-    assert.equal(activeAfterPoll.selectedId, turnsOn.sessionId, 'clicking a turn must not change the selected session');
-    assert.equal(activeAfterPoll.detailOpen, true);
-    assert.equal(activeAfterPoll.detailTitle, detailBefore, 'clicking a turn must not change the open detail');
+    assert.equal(activeAfterPoll.activeTurn, '1');
+    assert.equal(activeAfterPoll.activeAria, 'true');
+    assert.equal(activeAfterPoll.turnNodes, expectedTurns, 'turn chains survive a state poll');
+    assert.equal(activeAfterPoll.selected, 0, 'clicking a turn does not select the owning Session');
+    assert.equal(activeAfterPoll.detail, false, 'clicking a turn does not open the Detail by itself');
 
-    // Escape clears the highlight; Escape on a focused but inactive turn must
-    // not activate it.
+    // Escape clears the highlight; Escape on a focused inactive turn must not activate it.
     await evaluate("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))");
-    await sleep(120);
+    await sleep(160);
     assert.equal(await evaluate("document.querySelectorAll('.dra-turn[data-active=\"true\"]').length"), 0, 'Escape clears the turn highlight');
     const escapeInactive = await evaluate(`(() => {
-      const node = document.querySelector('.dra-turn[data-active="false"]');
-      node?.focus();
-      node?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      const item = document.querySelector('.dra-turn[data-active="false"]');
+      item?.focus();
+      item?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
       return document.querySelectorAll('.dra-turn[data-active="true"]').length;
     })()`);
     assert.equal(escapeInactive, 0, 'Escape on an inactive turn must not activate it');
 
-    // Highlight again for the screenshot, then close the detail and verify the
-    // turn-only search path: only the matched turn stays bright and Enter
-    // centers that turn and selects its Session.
-    await evaluate("document.querySelectorAll('.dra-turn')[0]?.click()");
-    await sleep(120);
-    await evaluate("document.querySelector('.dra-detail button[title=\"关闭详情\"]')?.click()");
-    await sleep(250);
-    assert.equal(await evaluate("document.querySelectorAll('.dra-turn[data-active=\"true\"]').length"), 1, 'closing the detail keeps the turn highlight');
+    // With its owning Session selected, clicking T2 highlights it and keeps the
+    // existing selection and Detail open.
+    await evaluate(`(() => {
+      const node = [...document.querySelectorAll('.dra-node')].find((item) => item.querySelector('.dra-node-title')?.textContent === '登录页：验证码刷新');
+      node?.click();
+    })()`);
+    await waitFor(evaluate, "!!document.querySelector('.dra-detail')", 4000);
+    await sleep(200);
+    await evaluate(`(() => {
+      const node = [...document.querySelectorAll('.dra-turn')].find((item) => item.dataset.sessionId === ${JSON.stringify(chains.sessionId)} && item.dataset.turn === '2');
+      node?.click();
+    })()`);
+    await sleep(180);
+    const selectedTurn = await evaluate(`(() => ({
+      active: document.querySelectorAll('.dra-turn[data-active="true"]').length,
+      activeTurn: document.querySelector('.dra-turn[data-active="true"]')?.dataset.turn ?? '',
+      selected: document.querySelectorAll('.dra-node[data-selected="true"]').length,
+      selectedTitle: document.querySelector('.dra-node[data-selected="true"] .dra-node-title')?.textContent ?? '',
+      detailTitle: document.querySelector('.dra-detail-title')?.textContent ?? '',
+    }))()`);
+    assert.equal(selectedTurn.active, 1);
+    assert.equal(selectedTurn.activeTurn, '2');
+    assert.equal(selectedTurn.selected, 1);
+    assert.equal(selectedTurn.selectedTitle, '登录页：验证码刷新', 'clicking a turn keeps the existing selection');
+    assert.equal(selectedTurn.detailTitle, '登录页：验证码刷新', 'clicking a turn keeps the Detail open');
     await screenshot('16-turns');
+
+    // Turn search keeps the owning Session and all of its turns bright; Enter
+    // selects the owner and highlights the matched turn.
     await evaluate(`(() => {
       const input = document.querySelector('.dra-search input');
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
@@ -942,140 +1292,195 @@ async function main() {
       input.dispatchEvent(new Event('input', { bubbles: true }));
     })()`);
     await sleep(300);
-    const onlyTurnMatch = await evaluate(`(() => ({
-      brightTurns: [...document.querySelectorAll('.dra-turn')].filter((node) => node.dataset.dim !== 'true').length,
-      dimmedSessions: document.querySelectorAll('.dra-node[data-dim="true"]').length,
-    }))()`);
-    assert.ok(onlyTurnMatch.brightTurns >= 1, 'a turn-label search keeps matching turns bright');
-    assert.ok(onlyTurnMatch.dimmedSessions > 0, 'a turn-label search dims non-matching sessions');
+    const turnSearch = await evaluate(`(() => {
+      const owner = document.querySelector('.dra-node[data-selected="true"]')?.dataset.sessionId ?? '';
+      const allTurns = [...document.querySelectorAll('.dra-turn')];
+      return {
+        bright: [...document.querySelectorAll('.dra-node')].filter((node) => node.dataset.dim !== 'true').map((node) => node.querySelector('.dra-node-title')?.textContent ?? ''),
+        dimmedSessions: document.querySelectorAll('.dra-node[data-dim="true"]').length,
+        brightTurns: allTurns.filter((node) => node.dataset.dim !== 'true').length,
+        ownerTurns: allTurns.filter((node) => node.dataset.sessionId === owner).length,
+        dimmedTurns: allTurns.filter((node) => node.dataset.dim === 'true').length,
+      };
+    })()`);
+    assert.deepEqual(turnSearch.bright, ['登录页：验证码刷新'], 'a turn-label search keeps only the owning Session bright');
+    assert.ok(turnSearch.dimmedSessions > 0, 'a turn-label search dims non-matching Sessions');
+    assert.equal(turnSearch.brightTurns, turnSearch.ownerTurns, 'all turns of the matched Session stay bright');
+    assert.ok(turnSearch.ownerTurns >= 3);
+    assert.ok(turnSearch.dimmedTurns > 0, 'turn chains of non-matching Sessions dim');
     await evaluate(`(() => {
       const input = document.querySelector('.dra-search input');
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     })()`);
-    await sleep(300);
-    assert.match(await evaluate("document.querySelector('.dra-detail-title')?.textContent ?? ''"), /验证码刷新/, 'Enter centers and selects the Session owning the matched turn');
+    await waitFor(evaluate, "document.querySelector('.dra-turn[data-active=\"true\"]')?.dataset.turn === '2'", 4000);
+    assert.match(await evaluate("document.querySelector('.dra-detail-title')?.textContent ?? ''"), /验证码刷新/, 'Enter selects the Session owning the matched turn');
+    assert.equal(await evaluate("document.querySelectorAll('.dra-turn').length"), expectedTurns, 'searching does not remove any turn chain');
     await evaluate(`(() => {
       const input = document.querySelector('.dra-search input');
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
       setter.call(input, '');
       input.dispatchEvent(new Event('input', { bubbles: true }));
     })()`);
-    await evaluate("document.querySelector('.dra-detail button[title=\"关闭详情\"]')?.click()");
-    await sleep(250);
+    await sleep(220);
 
-    const transformBeforeOff = await evaluate("document.querySelector('.dra-world')?.style.transform ?? ''");
+    // A blank-canvas click clears the selection and detail but the turn chains
+    // stay on the canvas; a pan drag starting on blank canvas keeps selection.
+    const blank = await blankPoint();
+    assert.ok(blank, 'a blank canvas point was found');
+    const clickPoint = async (point) => {
+      await browser.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: point.x, y: point.y, button: 'left', buttons: 1, clickCount: 1 });
+      await browser.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: point.x, y: point.y, button: 'left', buttons: 0, clickCount: 1 });
+    };
+    await clickPoint(blank);
+    await waitFor(evaluate, "!document.querySelector('.dra-detail') && document.querySelectorAll('.dra-node[data-selected=\"true\"]').length === 0", 4000);
+    assert.equal(await evaluate("document.querySelectorAll('.dra-turn').length"), expectedTurns, 'deselecting keeps the always-on turn chains');
+    assert.equal(await evaluate("document.querySelectorAll('.dra-turn[data-active=\"true\"]').length"), 0, 'deselecting clears the turn highlight');
+    assert.equal(await evaluate("document.querySelectorAll('.dra-edge').length"), treeBeforeTurns.edges + expectedTurns, 'deselecting leaves every turn link in place');
+    assert.equal(await evaluate("document.querySelector('.dra-node[data-selected=\"true\"]')?.dataset.sessionId ?? ''"), '', 'blank click clears the node selection');
+
+    await evaluate(`(() => {
+      const node = [...document.querySelectorAll('.dra-node')].find((item) => item.querySelector('.dra-node-title')?.textContent === '登录页表单校验');
+      node?.click();
+    })()`);
+    await waitFor(evaluate, "!!document.querySelector('.dra-detail')", 4000);
+    await sleep(200);
+    assert.equal(await evaluate("document.querySelectorAll('.dra-turn').length"), expectedTurns, 'selecting another Session keeps every turn chain visible');
+    const dragBlank = await blankPoint();
+    assert.ok(dragBlank, 'a blank canvas point was found for dragging');
+    await browser.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: dragBlank.x, y: dragBlank.y, button: 'left', buttons: 1, clickCount: 1 });
+    await browser.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: dragBlank.x + 42, y: dragBlank.y + 24, button: 'left', buttons: 1 });
+    await browser.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: dragBlank.x + 42, y: dragBlank.y + 24, button: 'left', buttons: 0, clickCount: 1 });
+    await sleep(260);
+    assert.equal(await evaluate("document.querySelectorAll('.dra-node[data-selected=\"true\"]').length"), 1, 'blank-canvas panning keeps the selection');
+    assert.equal(await evaluate("!!document.querySelector('.dra-detail')"), true, 'blank-canvas panning keeps the detail open');
+    assert.equal(await evaluate("document.querySelectorAll('.dra-turn').length"), expectedTurns, 'blank-canvas panning keeps the turn chains');
+
+    // Turning turns off removes all always-on turn nodes and links while the
+    // Session stays selected and its Detail remains open.
     await evaluate("document.querySelector('button[title=\\\"Router 设置\\\"]')?.click()");
-    await waitFor(evaluate, "!!document.querySelector('.dra-modal')", 4000);
+    await waitFor(evaluate, "!!document.querySelector('.dra-modal-settings')", 4000);
     await evaluate("document.querySelector('#dra-show-turns')?.click()");
     await sleep(120);
     await evaluate(`(() => { const button = [...document.querySelectorAll('.dra-modal button')].find((item) => item.textContent.trim() === '保存'); button.click(); })()`);
     await waitFor(evaluate, "!document.querySelector('.dra-modal')", 5000);
-    await waitFor(evaluate, "document.querySelectorAll('.dra-turn').length === 0", 8000);
-    await sleep(300);
-    const transformAfterOff = await evaluate("document.querySelector('.dra-world')?.style.transform ?? ''");
-    assert.notEqual(transformAfterOff, transformBeforeOff, 'disabling showTurns re-fits the canvas');
-
-    // The all-sessions dialog lists every fixture with its tracking state:
-    // checked means indexed, unchecked means excluded from the index.
-    await evaluate("document.querySelector('button[title=\\\"全部会话\\\"]')?.click()");
-    await waitFor(evaluate, "!!document.querySelector('.dra-modal')", 4000);
-    const sessionsDialog = await evaluate(`(() => {
-      const modal = document.querySelector('.dra-modal');
-      const body = modal?.querySelector('.dra-modal-body');
+    await waitFor(evaluate, "document.querySelectorAll('.dra-turn').length === 0", 4000);
+    await sleep(260);
+    assert.equal(await evaluate("document.querySelectorAll('.dra-turn').length"), 0, 'disabling turns removes all canvas turn nodes');
+    assert.equal(await evaluate("document.querySelectorAll('.dra-edge[data-kind=\"turn\"]').length"), 0, 'disabling turns removes every turn link');
+    assert.equal(await evaluate("document.querySelectorAll('.dra-edge').length"), treeBeforeTurns.edges, 'the remaining tree edges match the pre-turns canvas');
+    assert.equal(await evaluate("document.querySelectorAll('.dra-node[data-selected=\"true\"]').length"), 1, 'disabling turns keeps the Session selected');
+    assert.equal(await evaluate("!!document.querySelector('.dra-detail')"), true, 'disabling turns keeps the Detail open');
+    await evaluate("document.querySelector('.dra-detail button[title=\\\"关闭详情\\\"]')?.click()");
+    await sleep(200);    // Settings → 会话索引 lists sessions in every workspace and applies tracking changes across them.
+    await openSettingsSessions();
+    const workspaceDialog = await evaluate(`(() => {
+      const modal = document.querySelector('.dra-modal-settings');
+      const pane = modal?.querySelector('.dra-settings-pane');
       const foot = modal?.querySelector('.dra-modal-foot');
-      const apply = [...(foot?.querySelectorAll('button') ?? [])].find((item) => item.textContent.includes('应用更改'));
       return {
-        text: modal?.innerText ?? '',
-        checks: modal?.querySelectorAll('.dra-check').length,
-        checked: modal?.querySelectorAll('.dra-check:checked').length,
-        columns: (() => {
-          const list = modal?.querySelector('.dra-list');
-          return list ? getComputedStyle(list).gridTemplateColumns.split(' ').length : 0;
-        })(),
-        applyDisabled: apply?.disabled,
-        applyLabel: apply?.textContent.trim() ?? '',
+        groups: [...(pane?.querySelectorAll('.dra-workspace') ?? [])].map((group) => ({
+          name: group.querySelector('.dra-workspace-name')?.textContent ?? '',
+          count: group.querySelector('.dra-workspace-count')?.textContent ?? '',
+          checks: group.querySelectorAll('.dra-check').length,
+          checked: group.querySelectorAll('.dra-check:checked').length,
+        })),
+        checks: pane?.querySelectorAll('.dra-check').length ?? 0,
+        checked: pane?.querySelectorAll('.dra-check:checked').length ?? 0,
+        applyDisabled: foot?.querySelector('.dra-btn-primary')?.disabled,
         count: modal?.querySelector('.dra-modal-count')?.textContent ?? '',
-        bodyOverflow: body ? getComputedStyle(body).overflowY : '',
-        modalOverflow: modal ? getComputedStyle(modal).overflow : '',
-        footOutside: Boolean(body && foot && !body.contains(foot)),
       };
     })()`);
-    assert.match(sessionsDialog.text, /旧版：导出修复/);
-    assert.match(sessionsDialog.text, /旧版：CSV 转义/);
-    assert.match(sessionsDialog.text, /旧版：登录态过期/);
-    assert.match(sessionsDialog.text, /勾选表示纳入 Router 索引/);
-    assert.equal(sessionsDialog.checks, 16, 'every project session gets a checkbox');
-    assert.equal(sessionsDialog.checked, 13, 'the 13 tracked fixtures start checked');
-    assert.equal(sessionsDialog.columns, 2, 'the session list uses a two-column layout');
-    assert.equal(sessionsDialog.applyDisabled, true, 'apply stays disabled without a change');
-    assert.equal(sessionsDialog.applyLabel, '应用更改', 'apply label carries no count');
-    assert.match(sessionsDialog.count, /13 \/ 16/);
-    assert.equal(sessionsDialog.bodyOverflow, 'auto', 'only the dialog body scrolls');
-    assert.equal(sessionsDialog.modalOverflow, 'hidden', 'the dialog itself does not scroll');
-    assert.equal(sessionsDialog.footOutside, true, 'the action row sits outside the scrolling body');
-    await screenshot('05-all-sessions');
-    // Checking an older Session and applying adds it to the index.
+    assert.deepEqual(workspaceDialog.groups.map((group) => group.name).sort(), ['dsh-ra-ui-other', 'dsh-ra-ui-test']);
+    assert.equal(workspaceDialog.groups.find((group) => group.name === 'dsh-ra-ui-test')?.count, '已索引 13 / 16');
+    assert.equal(workspaceDialog.groups.find((group) => group.name === 'dsh-ra-ui-other')?.count, '已索引 1 / 1');
+    assert.equal(workspaceDialog.checks, 17);
+    assert.equal(workspaceDialog.checked, 14);
+    assert.equal(workspaceDialog.applyDisabled, true);
+    assert.match(workspaceDialog.count, /14 \/ 17/);
+
+    // Check an older main-project Session and uncheck the other workspace's only
+    // Session in the same draft, then apply both changes at once.
     await evaluate(`(() => {
-      const row = [...document.querySelectorAll('.dra-modal .dra-check-row')].find((item) => item.innerText.includes('旧版：导出修复'));
-      row?.querySelector('input[type="checkbox"]')?.click();
+      const groups = [...document.querySelectorAll('.dra-workspace')];
+      const main = groups.find((group) => group.querySelector('.dra-workspace-name')?.textContent === 'dsh-ra-ui-test');
+      const other = groups.find((group) => group.querySelector('.dra-workspace-name')?.textContent === 'dsh-ra-ui-other');
+      const oldRow = [...main.querySelectorAll('.dra-check-row')].find((row) => row.innerText.includes('旧版：导出修复'));
+      oldRow?.querySelector('input[type="checkbox"]')?.click();
+      other?.querySelector('input[type="checkbox"]')?.click();
     })()`);
-    await sleep(200);
-    assert.equal(
-      await evaluate("document.querySelector('.dra-modal-foot .dra-btn-primary')?.disabled"),
-      false,
-      'checking an older session enables apply',
-    );
-    await evaluate(`(() => { const button = [...document.querySelectorAll('.dra-modal-foot button')].find((item) => item.textContent.includes('应用更改')); button?.click(); })()`);
+    await sleep(220);
+    assert.equal(await evaluate("document.querySelector('.dra-modal-foot .dra-btn-primary')?.disabled"), false, 'changing checkboxes enables apply');
+    assert.match(await evaluate("document.querySelector('.dra-modal-count')?.textContent ?? ''"), /14 \/ 17/);
+    await evaluate("document.querySelector('.dra-modal-foot .dra-btn-primary')?.click()");
+    await waitFor(evaluate, `(() => {
+      const groups = [...document.querySelectorAll('.dra-workspace')];
+      const count = (name) => groups.find((group) => group.querySelector('.dra-workspace-name')?.textContent === name)?.querySelector('.dra-workspace-count')?.textContent ?? '';
+      return count('dsh-ra-ui-test') === '已索引 14 / 16' && count('dsh-ra-ui-other') === '已索引 0 / 1' && document.querySelector('.dra-modal-foot .dra-btn-primary')?.disabled === true;
+    })()`, 12000);
     await waitFor(evaluate, "document.querySelectorAll('.dra-node').length === 14", 8000);
-    // Unchecking removes it again.
-    await evaluate("document.querySelector('button[title=\\\"全部会话\\\"]')?.click()");
-    await waitFor(evaluate, "!!document.querySelector('.dra-modal')", 4000);
+    const workspaceAfterFirst = await evaluate(`(() => ({
+      sub: [...document.querySelectorAll('.dra-workspace')].find((group) => group.querySelector('.dra-workspace-name')?.textContent === 'dsh-ra-ui-other')?.innerText ?? '',
+      disabled: document.querySelector('.dra-modal-foot .dra-btn-primary')?.disabled,
+    }))()`);
+    assert.match(workspaceAfterFirst.sub, /已手动取消索引/, 'unchecking in another workspace records the stop');
+    assert.equal(workspaceAfterFirst.disabled, true, 'apply disables again after a successful batch');
+
+    // Reverse both cross-workspace changes.
     await evaluate(`(() => {
-      const row = [...document.querySelectorAll('.dra-modal .dra-check-row')].find((item) => item.innerText.includes('旧版：导出修复'));
-      row?.querySelector('input[type="checkbox"]')?.click();
+      const groups = [...document.querySelectorAll('.dra-workspace')];
+      const main = groups.find((group) => group.querySelector('.dra-workspace-name')?.textContent === 'dsh-ra-ui-test');
+      const other = groups.find((group) => group.querySelector('.dra-workspace-name')?.textContent === 'dsh-ra-ui-other');
+      const oldRow = [...main.querySelectorAll('.dra-check-row')].find((row) => row.innerText.includes('旧版：导出修复'));
+      oldRow?.querySelector('input[type="checkbox"]')?.click();
+      other?.querySelector('input[type="checkbox"]')?.click();
     })()`);
-    await evaluate(`(() => { const button = [...document.querySelectorAll('.dra-modal-foot button')].find((item) => item.textContent.includes('应用更改')); button?.click(); })()`);
+    await sleep(220);
+    await evaluate("document.querySelector('.dra-modal-foot .dra-btn-primary')?.click()");
+    await waitFor(evaluate, `(() => {
+      const groups = [...document.querySelectorAll('.dra-workspace')];
+      const count = (name) => groups.find((group) => group.querySelector('.dra-workspace-name')?.textContent === name)?.querySelector('.dra-workspace-count')?.textContent ?? '';
+      return count('dsh-ra-ui-test') === '已索引 13 / 16' && count('dsh-ra-ui-other') === '已索引 1 / 1' && document.querySelector('.dra-modal-foot .dra-btn-primary')?.disabled === true;
+    })()`, 12000);
     await waitFor(evaluate, "document.querySelectorAll('.dra-node').length === 13", 8000);
-    // Reopen: the row is unchecked and explains why it left the index.
-    await evaluate("document.querySelector('button[title=\\\"全部会话\\\"]')?.click()");
-    await waitFor(evaluate, "!!document.querySelector('.dra-modal')", 4000);
-    assert.match(
-      await evaluate("document.querySelector('.dra-modal')?.innerText ?? ''"),
-      /已手动取消索引|超出跟踪范围/,
-      'the session returns to the unchecked state',
-    );
-    await evaluate("document.querySelector('.dra-modal-head button[title=\\\"关闭\\\"]')?.click()");
-    await sleep(200);
-    // A long list must stay capped and scroll inside the body; the action row
-    // must remain pinned at the dialog bottom.
-    await evaluate("document.querySelector('button[title=\\\"全部会话\\\"]')?.click()");
-    await waitFor(evaluate, "!!document.querySelector('.dra-modal')", 4000);
+    const workspaceAfterSecond = await evaluate(`(() => [...document.querySelectorAll('.dra-workspace')].map((group) => ({
+      name: group.querySelector('.dra-workspace-name')?.textContent ?? '',
+      sub: group.innerText,
+    })))()`);
+    const otherAfter = workspaceAfterSecond.find((group) => group.name === 'dsh-ra-ui-other')?.sub ?? '';
+    const mainAfter = workspaceAfterSecond.find((group) => group.name === 'dsh-ra-ui-test')?.sub ?? '';
+    assert.match(otherAfter, /已纳入索引/, 'the other workspace is checked again');
+    assert.match(mainAfter, /旧版：导出修复/);
+    assert.match(mainAfter, /已手动取消索引/, 'the older Session explains why it was unchecked');
+    await closeSettings();
+
+    // The long all-sessions list stays capped inside settings; only the right
+    // pane scrolls and the action row remains pinned to the dialog bottom.
+    await openSettingsSessions();
     const capped = await evaluate(`(() => {
-      const modal = document.querySelector('.dra-modal-sessions');
-      const body = modal?.querySelector('.dra-modal-body');
-      const list = body?.querySelector('.dra-list');
-      const row = list?.firstElementChild;
-      if (!modal || !body || !row) return null;
-      for (let i = 0; i < 24; i += 1) list.appendChild(row.cloneNode(true));
+      const modal = document.querySelector('.dra-modal-settings');
+      const pane = modal?.querySelector('.dra-settings-pane');
+      const rows = pane?.querySelector('.dra-workspace-rows');
+      const row = rows?.firstElementChild;
+      if (!modal || !pane || !rows || !row) return null;
+      for (let i = 0; i < 24; i += 1) rows.appendChild(row.cloneNode(true));
       const modalRect = modal.getBoundingClientRect();
       const footRect = modal.querySelector('.dra-modal-foot')?.getBoundingClientRect();
       return {
         modalHeight: modalRect.height,
         viewportHeight: innerHeight,
-        bodyScrolls: body.scrollHeight > body.clientHeight,
+        paneScrolls: pane.scrollHeight > pane.clientHeight,
         footerInside: Boolean(footRect) && Math.abs(footRect.bottom - modalRect.bottom) < 2,
         maxHeight: getComputedStyle(modal).maxHeight,
       };
     })()`);
-    assert.ok(capped, 'sessions dialog missing');
+    assert.ok(capped, 'workspace sessions pane missing');
     assert.ok(capped.modalHeight <= 561, `dialog height must stay capped, got ${capped.modalHeight}`);
     assert.ok(capped.modalHeight < capped.viewportHeight - 80, 'dialog keeps breathing room around the panel');
-    assert.equal(capped.bodyScrolls, true, 'long lists scroll inside the body');
+    assert.equal(capped.paneScrolls, true, 'long workspace lists scroll inside the right pane');
     assert.equal(capped.footerInside, true, 'footer stays at the dialog bottom');
     assert.match(capped.maxHeight, /560px/);
     await screenshot('05-all-sessions-long');
-    await evaluate("document.querySelector('.dra-modal-head button[title=\\\"关闭\\\"]')?.click()");
-
+    await closeSettings();
     // History is the dispatch audit view plus a direct RA-session entry; the
     // duplicate conversation tab and manual refresh are gone.
     await evaluate("document.querySelector('button[title=\\\"派发记录\\\"]')?.click()");
@@ -1109,8 +1514,7 @@ async function main() {
     assert.ok(childAfterStop, 'child remains tracked after the parent stops');
     await screenshot('07-stop-parent');
 
-    await evaluate("document.querySelector('button[title=\\\"全部会话\\\"]')?.click()");
-    await waitFor(evaluate, "!!document.querySelector('.dra-modal')", 4000);
+    await openSettingsSessions();
     await evaluate(`(() => {
       const row = [...document.querySelectorAll('.dra-modal .dra-check-row')].find((item) => item.innerText.includes('登录页表单校验'));
       row?.querySelector('input[type="checkbox"]')?.click();
@@ -1126,13 +1530,14 @@ async function main() {
       };
     })()`);
     console.log('sessions consent', JSON.stringify(consent));
-    assert.equal(consent.checks, 16, 'the stopped parent stays in the all-sessions list');
-    assert.equal(consent.checked, 13, 're-checking the parent raises the indexed count');
+    assert.equal(consent.checks, 17, 'the stopped parent stays in the all-sessions list');
+    assert.equal(consent.checked, 14, 're-checking the parent raises the indexed count');
     assert.equal(consent.disabled, false, 'checking a session enables apply');
-    assert.match(consent.counted, /13 \/ 16/);
+    assert.match(consent.counted, /14 \/ 17/);
     await evaluate(`(() => { const button = [...document.querySelectorAll('.dra-modal-foot button')].find((item) => item.textContent.includes('应用更改')); button?.click(); })()`);
     await waitFor(evaluate, "document.querySelectorAll('.dra-node').length === 13", 8000);
     assert.equal(await evaluate("document.querySelectorAll('.dra-edge').length"), 5);
+    await closeSettings();
     await sleep(3400);
 
     // Compress lives in the detail panel; the button still uses the supplied
@@ -1275,6 +1680,7 @@ async function main() {
   } catch (error) {
     failed = true;
     console.error(error);
+    if (browser?.errors?.length) console.error('browser console errors:', browser.errors);
     process.exitCode = 1;
   } finally {
     try {

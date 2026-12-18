@@ -5,9 +5,8 @@ import { Composer } from './Composer.jsx';
 import { Detail } from './Detail.jsx';
 import { ProposalCard } from './ProposalCard.jsx';
 import { Select } from './Select.jsx';
-import { HistoryIcon, MoreIcon, RouterIcon, SearchIcon, SettingsIcon } from './icons.jsx';
+import { HistoryIcon, RouterIcon, SearchIcon, SettingsIcon } from './icons.jsx';
 import {
-  AllSessionsModal,
   CompressModal,
   HistoryModal,
   IndexBanner,
@@ -17,6 +16,7 @@ import {
   Toast,
 } from './Modals.jsx';
 import { boundsOf, buildLayout, centerOn, clamp, fitSelection } from './layout.js';
+import { collectWorkspaceGroups } from './workspaces.js';
 
 const POLL_MS = 2200;
 
@@ -38,6 +38,7 @@ export function RouterPanel({ openSession }) {
   const [auto, setAuto] = useState(false);
   const [busy, setBusy] = useState(false);
   const [selectedId, setSelectedId] = useState(null);
+  const [activeTurn, setActiveTurn] = useState(null);
   const [modal, setModal] = useState(null);
   const [toast, setToast] = useState(null);
   const [view, setView] = useState({ x: 0, y: 0, z: 1 });
@@ -157,13 +158,41 @@ export function RouterPanel({ openSession }) {
   const layoutMode = data?.settings?.layout === 'horizontal' ? 'horizontal' : 'vertical';
   const showTurns = !!data?.settings?.showTurns;
   const layout = useMemo(
-    () => buildLayout(tree.sessions, layoutMode, { showTurns }),
+    () => buildLayout(tree.sessions, layoutMode, showTurns ? { showTurns: true } : {}),
     [tree.sessions, layoutMode, showTurns],
   );
   const selected = useMemo(
     () => tree.sessions.find((row) => row.sessionId === selectedId) ?? null,
     [tree.sessions, selectedId],
   );
+  const selectSession = useCallback((id) => {
+    setSelectedId(id);
+    setActiveTurn(null);
+  }, []);
+  const toggleTurn = useCallback((sessionId, turn) => {
+    setActiveTurn((current) =>
+      current && current.sessionId === sessionId && current.turn === turn ? null : { sessionId, turn },
+    );
+  }, []);
+  // A turn highlight survives state polls while the boundary exists; a
+  // closed/replaced turn or turning turn display off clears it. Escape clears
+  // without ever activating another turn.
+  useEffect(() => {
+    if (!activeTurn) return undefined;
+    const row = tree.sessions.find((item) => item.sessionId === activeTurn.sessionId);
+    const exists = showTurns
+      && !!row
+      && (row.boundaries ?? []).some((boundary) => Number(boundary.turn) === activeTurn.turn);
+    if (!exists) {
+      setActiveTurn(null);
+      return undefined;
+    }
+    const onKeyDown = (event) => {
+      if (event.key === 'Escape') setActiveTurn(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeTurn, showTurns, tree.sessions]);
   const pendingList = data?.pending ?? [];
   const pending = pendingList[0] ?? null;
   const pendingIds = useMemo(
@@ -211,7 +240,7 @@ export function RouterPanel({ openSession }) {
   // mounted). Later polls and newly added sessions do not move the viewport.
   useEffect(() => {
     if (!data?.selectedProject || layout.nodes.length === 0) return;
-    const key = `${data.selectedProject.project}|${layoutMode}|${showTurns}`;
+    const key = `${data.selectedProject.project}|${layoutMode}|${showTurns ? 'turns' : 'plain'}`;
     if (fitKey.current === key) return;
     fitKey.current = key;
     const fitted = fitSelection(layout, viewportRef.current, layoutMode, {
@@ -219,7 +248,7 @@ export function RouterPanel({ openSession }) {
     });
     lastFit.current = fitted;
     setView(fitted);
-  }, [data?.selectedProject, layoutMode, showTurns, layout.nodes.length, pending]);
+  }, [data?.selectedProject, layoutMode, layout.nodes.length, pending, showTurns]);
 
   const handleViewport = useCallback(
     (next) => {
@@ -370,7 +399,7 @@ export function RouterPanel({ openSession }) {
               return next;
             });
           }, 2400);
-          if (result.result === 'forked' || result.result === 'created') setSelectedId(id);
+          if (result.result === 'forked' || result.result === 'created') selectSession(id);
         }
         return response;
       }, action === 'fork' ? '已分叉并发送。' : action === 'new' ? '已新建并发送。' : '已发送。');
@@ -403,7 +432,7 @@ export function RouterPanel({ openSession }) {
               return next;
             });
           }, 2400);
-          if (result.result === 'forked' || result.result === 'created') setSelectedId(id);
+          if (result.result === 'forked' || result.result === 'created') selectSession(id);
         }
         return response;
       }, '已确认并发送。');
@@ -510,14 +539,16 @@ export function RouterPanel({ openSession }) {
   const stop = async (session) => {
     await run(
       () => apiOp('stop', { project: data.selectedProject.project, sessionId: session.sessionId }),
-      '已停止跟踪；可在“全部会话”中重新勾选。',
+      '已停止跟踪；可在 Router 设置的“会话索引”中重新勾选。',
     ).catch(() => {});
-    if (selectedId === session.sessionId) setSelectedId(null);
+    if (selectedId === session.sessionId) selectSession(null);
   };
 
-  const applyTracking = async ({ track, untrack }) => {
-    const added = track?.length ?? 0;
-    const removed = untrack?.length ?? 0;
+  const applyTracking = async (changes) => {
+    const list = Array.isArray(changes) ? changes : [changes];
+    const added = list.reduce((sum, change) => sum + (change.track?.length ?? 0), 0);
+    const removed = list.reduce((sum, change) => sum + (change.untrack?.length ?? 0), 0);
+    if (added === 0 && removed === 0) return;
     const message =
       added > 0 && removed > 0
         ? `已索引 ${added} 个会话，取消索引 ${removed} 个。`
@@ -529,10 +560,35 @@ export function RouterPanel({ openSession }) {
             ? '已取消索引。'
             : `已取消索引 ${removed} 个会话。`;
     await run(
-      () => apiOp('tracking', { project: data.selectedProject.project, track, untrack }),
+      async () => {
+        for (const change of list) {
+          const track = change?.track ?? [];
+          const untrack = change?.untrack ?? [];
+          if (!change?.project || (track.length === 0 && untrack.length === 0)) continue;
+          await apiOp('tracking', { project: change.project, track, untrack });
+        }
+      },
       message,
     );
   };
+
+  const loadWorkspaceSessions = useCallback(async () => {
+    // The API routes still require the currently selected project; the `all`
+    // flag tells the Host to return every workspace's group.
+    const selected = dataRef.current?.selectedProject?.project;
+    const result = await apiOp('allSessions', {
+      project: selected,
+      all: true,
+    });
+    // New Host: one request returns every group. Previous Host build: it
+    // ignores `all`, so fall back to one legacy read per listed workspace.
+    return collectWorkspaceGroups(
+      result,
+      dataRef.current?.projects ?? [],
+      selected,
+      (project) => apiOp('allSessions', { project }),
+    );
+  }, []);
 
   const rename = async (sessionId, title) => {
     await run(
@@ -545,12 +601,13 @@ export function RouterPanel({ openSession }) {
     // Let the error propagate: SettingsModal keeps itself open and the panel's
     // run() shows the message. Swallowing it here made a failed save look
     // successful.
-    const result = await run(
+    // Only a layout change needs the canvas re-fitted; toggling turn display
+    // must not jump the viewport.
+    if (settings.layout !== data?.settings?.layout) fitKey.current = '';
+    return run(
       () => apiOp('settings', { project: data.selectedProject.project, settings }),
       '设置已保存。',
     );
-    fitKey.current = '';
-    return result;
   };
 
   const fitAll = () => {
@@ -587,7 +644,7 @@ export function RouterPanel({ openSession }) {
     if (!query) return;
     let hit = tree.sessions.find((row) => String(row.title).toLowerCase().includes(query));
     let matchedTurn = null;
-    if (!hit) {
+    if (!hit && showTurns) {
       for (const row of tree.sessions) {
         const boundary = (row.boundaries ?? []).find((item) =>
           String(item.label ?? '').toLowerCase().includes(query),
@@ -601,16 +658,20 @@ export function RouterPanel({ openSession }) {
     }
     if (!hit) return;
     setSelectedId(hit.sessionId);
-    // A title hit centers the Session; a turn-label hit centers that Tn.
-    const node = matchedTurn
+    setActiveTurn(matchedTurn ? { sessionId: hit.sessionId, turn: Number(matchedTurn.turn) } : null);
+    // A turn hit locates and centers that turn; a title hit centers its Session.
+    const node = layout.nodes.find(
+      (row) => (row.kind ?? 'session') === 'session' && row.sessionId === hit.sessionId,
+    );
+    const turnNode = matchedTurn && showTurns
       ? layout.nodes.find(
-          (row) =>
-            row.kind === 'turn' &&
-            row.sessionId === hit.sessionId &&
-            Number(row.turn) === Number(matchedTurn.turn),
+          (row) => row.kind === 'turn'
+            && row.sessionId === hit.sessionId
+            && Number(row.turn) === Number(matchedTurn.turn),
         )
-      : layout.nodes.find((row) => (row.kind ?? 'session') === 'session' && row.sessionId === hit.sessionId);
-    if (node) setView(centerOn(node, viewportRef.current, Math.max(0.8, view.z), layout.nodeW, layout.nodeH));
+      : null;
+    const target = turnNode ?? node;
+    if (target) setView(centerOn(target, viewportRef.current, Math.max(0.8, view.z), layout.nodeW, layout.nodeH));
   };
 
   const currentTitle = onboarding?.current
@@ -629,7 +690,7 @@ export function RouterPanel({ openSession }) {
           value={data?.selectedProject?.project ?? ''}
           onChange={(next) => {
             setProject(next);
-            setSelectedId(null);
+            selectSession(null);
             fitKey.current = '';
           }}
           options={(data?.projects ?? []).map((row) => ({
@@ -659,9 +720,6 @@ export function RouterPanel({ openSession }) {
           <button className="dra-icon-btn" type="button" title="Router 设置" onClick={() => setModal('settings')}>
             <SettingsIcon />
           </button>
-          <button className="dra-icon-btn" type="button" title="全部会话" onClick={() => setModal('sessions')}>
-            <MoreIcon />
-          </button>
         </div>
       </header>
 
@@ -684,7 +742,10 @@ export function RouterPanel({ openSession }) {
             pendingIds={pendingIds}
             newIds={newIds}
             search={search}
-            onSelect={setSelectedId}
+            showTurns={showTurns}
+            activeTurn={activeTurn}
+            onActivateTurn={(sessionId, turn) => toggleTurn(sessionId, turn)}
+            onSelect={selectSession}
             onOpen={(id) => openSession?.(id)}
             onViewportChange={handleViewport}
             onFit={fitAll}
@@ -701,7 +762,7 @@ export function RouterPanel({ openSession }) {
             </h3>
             <p>
               {data?.selectedProject
-                ? `只跟踪最近 ${data?.settings?.trackingDays ?? 7} 天有活动的会话。可以在“全部会话”里勾选更早的会话，或先在 DSH 中继续一个会话。`
+                  ? `只跟踪最近 ${data?.settings?.trackingDays ?? 7} 天有活动的会话。可以在 Router 设置 → 会话索引里勾选更早的会话，或先在 DSH 中继续一个会话。`
                 : '先在 DSH 中打开一个项目并创建会话。'}
             </p>
           </div>
@@ -714,7 +775,7 @@ export function RouterPanel({ openSession }) {
             onCompress={(session) => setModal({ type: 'compress', session })}
             onStop={(session) => setModal({ type: 'stop', session })}
             onRename={rename}
-            onClose={() => setSelectedId(null)}
+            onClose={() => selectSession(null)}
             canCompress={data?.probe?.compact !== false}
           />
         ) : null}
@@ -809,7 +870,7 @@ export function RouterPanel({ openSession }) {
             onSend={send}
             onManualSend={manualSend}
             manualTarget={selected}
-            onClearTarget={() => setSelectedId(null)}
+            onClearTarget={() => selectSession(null)}
             planAvailable={data?.probe?.planMode !== false}
             permissionAvailable={data?.probe?.permissionPresets !== false}
           />
@@ -830,6 +891,8 @@ export function RouterPanel({ openSession }) {
           settings={data?.settings}
           models={data?.models}
           onSave={saveSettings}
+          onLoadWorkspaces={loadWorkspaceSessions}
+          onApplyTracking={applyTracking}
           onClose={() => setModal(null)}
         />
       ) : null}
@@ -841,13 +904,6 @@ export function RouterPanel({ openSession }) {
             setModal(null);
             openSession?.(id);
           }}
-          onClose={() => setModal(null)}
-        />
-      ) : null}
-      {modal === 'sessions' ? (
-        <AllSessionsModal
-          items={data?.allSessions ?? []}
-          onApply={applyTracking}
           onClose={() => setModal(null)}
         />
       ) : null}

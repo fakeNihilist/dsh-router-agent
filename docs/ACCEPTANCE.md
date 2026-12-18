@@ -34,10 +34,10 @@
 | 24 | 详情上下文 | ✅ | 精确 used/limit/%（同 DSH 口径）；`02-detail` 截图 |
 | 25 | 节点无一句话/概览/血缘/T9/分支数 | ✅ | NodeCard 只渲染 title/time/context |
 | 26 | 详情无概览/血缘 | ✅ | UI 测试断言 `doesNotMatch(/概览|血缘|一句话/)` |
-| 27 | 停止跟踪 | ✅ | `stop parent...`；确认弹层；在“全部会话”里重新勾选恢复 |
+| 27 | 停止跟踪 | ✅ | `stop parent...`；确认弹层；在 Router 设置 → 会话索引里重新勾选恢复 |
 | 28 | 父子停止语义 | ✅ | `stop parent makes child root; restore reattaches`；真实 UI 截图 |
-| 29 | 全部会话 | ✅ | `05-all-sessions`；两列网格（窄面板单列）；列出当前项目全部会话，复选框表示是否纳入索引，显示 `older/stopped` 原因；勾选/取消后批量“应用更改”；只含当前选中项目；列表独立滚动、底部固定；最大高度 `min(560px, 100% - 40px)` |
-| 30 | 设置界面 | ✅ | 左右行布局（左标签 + 一行说明，右控件），7 行；文案精简（排列方式 / Router 模型 / 索引模型 / 新会话模型 / 自动执行追问 / 跟踪范围 / 展示会话轮次）；三个模型下拉不再有“跟随部署默认”，未设置时预选部署默认模型；UI 断言弹窗宽度 ≥ 600、控件在说明右侧、说明 ≤ 24 字且旧长文案消失；`settings persist auto-ask, index model...` |
+| 29 | 会话索引（设置内） | ✅ | `05-all-sessions` / `05-all-sessions-filter`；整合进 Router 设置左侧“会话索引”，不再有顶栏入口；按工作区分组列出所有项目真实会话（组头显示工作区名与“已索引 x / y”），复选框表示是否纳入索引并显示 `older/stopped` 原因。列表上方“筛选工作区”下拉的选项只有各工作区（“全部工作区” + 工作区名，共 3 项），不含具体会话；选中一个后只显示该工作区的全部会话（16 条），不缩小到单个会话；全选/底部计数按该工作区范围（菜单徽标保持 14/17 全局）；取消或恢复勾选不会改动其他工作区，切回“全部工作区”恢复 17 条。同一次“应用更改”跨工作区提交；只有右侧面板滚动、底部固定，弹窗固定高度 560px；单测覆盖两工作区分组及各自 tracking；旧 Host 忽略 `all` 时 `collectWorkspaceGroups` 逐个旧接口回退并合成全部工作区分组（单测覆盖），不再出现空列表 |
+| 30 | 设置界面 | ✅ | 760px 左右菜单布局：左侧“显示 / 模型 / 行为 / 会话索引”，右侧对应分组；显示 = 排列方式 + 展示会话轮次，模型 = Router/索引/新会话模型，行为 = 自动执行追问 + 跟踪范围；每行左标签 + 短说明、右控件；UI 断言菜单/分组互斥、左右位置、说明 ≤ 24 字、窄屏折叠到顶部、**切换分组时弹窗高度恒为 560**；设置行控件列 210px，筛选工作区下拉 220px，各设置下拉实测宽度 180–212px 且高度 24–40px（单行）；每个模型下方有“思考强度”下拉（来自 DSH `reasoning.efforts`，默认选中部署默认 Max），选 Low 保存后 `settings.raModel.reasoningEffort = low` 且未改动模型仍为 `null`；三个模型下拉不再有“跟随部署默认”，未设置时预选部署默认模型；`settings persist auto-ask, index model...` |
 | 31 | 设置持久化 | ✅ | `settings persist...`；`.dsh_RA/state.json`；显式清空/局部更新已单测 |
 | 32 | 输入区计划模式 | ✅ | 合并进“操作权限”下拉；真实 `applySettings`：`/plan` → `plan.active=true` |
 | 33 | 工作区权限 | ✅ | 合并进“操作权限”下拉，去掉只读；真实 `permissionPresets.set` 仍支持 read-only 的 Host 路径 |
@@ -71,12 +71,15 @@
 | 61 | 双模型拆分 | ✅ | 索引模型用于 `BriefPipeline.model()`；Router 模型只作用于 RA 会话；设置文案“新建和分叉” |
 | 62 | 索引续跑 | ✅ | `onboarding resumes and skips briefs already built`；running 状态在新 Host 自动续跑 |
 | 63 | 工作区归属 | ✅ | `new proposal...` / `fork proposal...` / `the Router session is created inside...` / `opening a project repairs...`；真实 API 以 `workspaceId` 创建并 attach，旧 RA 会话在 `ensureRA` 补挂，首次读取做一次性迁移 |
-| 64 | 全部会话勾选 | ✅ | `allSessions lists tracked and untracked rows; tracking applies both directions`；真实 UI 勾选后节点 13→14→13 |
+| 64 | 会话索引勾选 | ✅ | `allSessions lists tracked and untracked rows; tracking applies both directions`、`allSessions(all) groups sessions by workspace and tracking works across workspaces`；真实 UI 在主工作区勾选旧会话、同时取消另一工作区会话，应用后节点 13→14→13，组头计数 13/16 ↔ 14/16 与 1/1 ↔ 0/1 双向验证 |
 | 65 | 模式联动 | ✅ | `raMode reads the Router session plan state without creating one`；UI 预置 `composer.mode=plan`，进入面板后模式下拉显示“工作区内修改” |
-| 66 | 两列全部会话 | ✅ | UI 断言 `gridTemplateColumns` 为 2 列；`05-all-sessions` 实际渲染 |
-| 67 | 画布展示轮次 | ✅ | 单测：`showTurns adds read-only turn nodes in a band...`、横/纵网格与 fork 顺序、`a long session wraps its turns into a bounded grid band`、`fit keeps a 100-turn session and its whole band inside the viewport`、去重/空 label/ID 冲突；UI `16-turns`：默认无 `.dra-turn`；开启后轮次在会话下方/右侧（横向为右侧），带 Tn + 截断提问 + 时间（aria 含时间）；点击高亮持续跨 2.2s 轮询不改选中/详情；Escape 清高亮且不反向激活；提问搜索命中轮次并 Enter 定位；关闭后消失、重新适配 |
-| 68 | DSH 0.3.0-rc.3 升级 | ✅ | `engines.dsh` `>=0.3.0-rc.3 <0.4.0-0`、`engines.node` `^24.22.3 \|\| >=26.13.1`；真实 profile `plugin_manager set_bundle` 重新启用 `application: applied`；`debugAgent` 4 工具；`state.models` 经 `modelController.catalog()` 返回；probe 单测覆盖 `models.catalog`/`resolveAgent` 与已移除键；`npm test` 104 + `npm run test:ui` 通过 |
-| 69 | 上下文占用对齐 + 设置左右布局 | ✅ | `SessionReader.context` 只读 `contextPressure`：`projectedTokens ?? pressureTokens`，100% 封顶；投影缺失/不完整返回 `unknown`（不回落日志 `analysis.pressure`）；单测覆盖 `projectedTokens` 优先、`pressureTokens` 回退、0 值、封顶、缺投影/缺字段；Host `state()` 测试覆盖投影、超 100 封顶、缺投影不猜值；设置 UI 断言左右布局、7 行、短说明、旧长文案消失；`03-settings` 截图更新 |
+| 66 | 会话索引按工作区 | ✅ | UI 断言两个工作区 `dsh-ra-ui-test`（16 会话 / 13 索引）与 `dsh-ra-ui-other`（1 会话 / 1 索引）同时列出；跨工作区勾选后一次应用、刷新后勾选状态与组头计数更新；`05-all-sessions` / `05-all-sessions-long` 截图 |
+| 67 | 画布轮次链 | ✅ | 单测 `normalizeTurns` + `buildLayout({showTurns:true})`：每个有已完成轮次的会话都生成 turn 节点（不止选中会话），纵向列在会话下方/横向排在右侧，单列/单行不换行；`normalizeTurns` 处理空 label/非法/重复/排序；turn 节点按 `会话 → T1 → T2…` 串联，每轮一条 `kind:'turn'`、`straight:true` 的边，`edgePath` 返回直线段 `M…L…`（纵向 x 相同/横向 y 相同、无 `C`）；分叉子会话排在父链后且保留曲线树边；无轮次/无有效轮次时不生成 turn 节点且与纯会话布局一致；`fitSelection` 包含所选根子树的轮次链，最低缩放到 28%。UI `16-turns`：showTurns 保存后未选中任何会话即出现全部轮次节点（数量 = `state.tree.sessions` 的 boundaries 总数，turn 边 = 节点数，原 session 边数不变、无旧时间轴面板），横向模式下会话右侧单行 T1/T2/T3 且中心对齐、父会话的轮次链之后才是分叉子会话；点轮次仅高亮、跨 2.2s 轮询保留，未选中所属会话时不改变 selection/详情；Escape 清除且不激活未选项；选中所属会话后点 T2 高亮并保留详情；搜索命中轮次时仅所属会话与其整条链亮起，Enter 选中并高亮/居中 T2；空白单击清选中/详情但保留轮次链与边，拖动不误触；关闭 showTurns 后所有 turn 节点与 turn 边消失、树边恢复原数且选中/详情保留 |
+| 68 | DSH 0.3.0-rc.3 升级 | ✅ | `engines.dsh` `>=0.3.0-rc.3 <0.4.0-0`、`engines.node` `^24.22.3 \|\| >=26.13.1`；真实 profile `plugin_manager set_bundle` 重新启用 `application: applied`；`debugAgent` 4 工具；`state.models` 经 `modelController.catalog()` 返回；probe 单测覆盖 `models.catalog`/`resolveAgent` 与已移除键；`npm test` 107 + `npm run test:ui` 通过 |
+| 69 | 上下文占用对齐 | ✅ | `SessionReader.context` 只读 `contextPressure`：`projectedTokens ?? pressureTokens`，100% 封顶；投影缺失/不完整返回 `unknown`（不回落日志 `analysis.pressure`）；单测覆盖 `projectedTokens` 优先、`pressureTokens` 回退、0 值、封顶、缺投影/缺字段；Host `state()` 测试覆盖投影、超 100 封顶、缺投影不猜值 |
+| 70 | 空白取消选中 | ✅ | Canvas 空白单击（未拖动）清除选中并关闭详情；在空白处拖动平移不取消选中/不关闭详情；UI 真实鼠标事件覆盖点击与拖动 |
+| 71 | 去除呼吸动画 | ✅ | 删除 `.dra-node[data-running=true]` 的 `dra-breathe` 循环动画与 keyframes；保留静态运行色点；UI 临时设置 `data-running=true` 后断言 `animationName === none` |
+| 72 | 模型思考强度 | ✅ | Host `state.models` 保留 `reasoning.efforts/defaultEffort` 与默认 `reasoningEffort`；`validModel` 非空保留；RA 应用/新会话与分叉默认模型/清空回默认（含默认强度）/索引摘要 `llm.stream` 均传递 `reasoningEffort`；Host 单测断言创建 RA、显式选择默认模型、清空回默认均带强度以及 `pipelineFor().model()` 的 `low`；UI 验证三模型均显示强度下拉并持久化 Low |
 
 ## 真实环境额外验证
 
@@ -100,7 +103,7 @@
 ## 自动化验证
 
 ```text
-npm test        104 pass
-npm run test:ui UI acceptance passed（含手动派发条、环形进度、索引确认卡、模式联动、两列全部会话、画布轮次网格/轮询高亮/Escape/搜索定位、历史入口、设置左右布局与精简文案、项目切换、下拉字体、窄屏避让、打开会话与 Router preset 工具边界）
+npm test        107 pass
+npm run test:ui UI acceptance passed（含手动派发条、环形进度、索引确认卡、模式联动、设置固定高度/分组菜单/思考强度/下拉宽度 210px、工作区筛选下拉与工作区范围全选、按工作区会话索引与跨工作区应用、全量画布轮次链/直线边/轮询高亮/Escape/搜索定位、无呼吸动画、画布空白单击取消与拖动不误触、历史入口、项目切换、下拉字体、窄屏避让、打开会话与 Router preset 工具边界）
 npm run check   build + test
 ```
